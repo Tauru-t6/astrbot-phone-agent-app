@@ -16,6 +16,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 import java.util.UUID
+import com.tauru.astrbotphoneagent.BuildConfig
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
 
@@ -58,6 +59,9 @@ class ShizukuCommandExecutor(private val context: Context) {
     fun execute(action: String, args: Map<String, String>): CommandOutcome {
         if (action !in COMMAND_ACTIONS) {
             return CommandOutcome.Fail("unsupported_action", "unknown action: " + action)
+        }
+        if (action !in allowedCommandActions(BuildConfig.IS_BOT_DEVICE)) {
+            return CommandOutcome.Fail("action_not_allowed", "action not allowed for personal device: " + action)
         }
         if (action == "ping") return CommandOutcome.Ok("""{"pong":true}""")
         if (action == "status") return status()

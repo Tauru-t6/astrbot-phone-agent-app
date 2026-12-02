@@ -65,7 +65,7 @@ internal fun TaskLibrarySheet(appState:AppState,onDismiss:()->Unit) {
 @Composable
 private fun TemplateExecuteDialog(template:TaskTemplate,devices:List<RegisteredPhone>,scheduled:Boolean,busy:Boolean,
     onDismiss:()->Unit,onRun:(Map<String,String>,String)->Unit,onSchedule:(RoutineScheduleRequest)->Unit) {
-    val choices=devices.filter{if(scheduled)it.role=="bot" else it.role in setOf("bot","personal")}
+    val choices=devices.filter{it.role=="bot"}
     var target by remember(template.id,scheduled){mutableStateOf(choices.firstOrNull{it.deviceId==template.deviceId}?.deviceId?:choices.firstOrNull()?.deviceId.orEmpty())}
     var parameters by remember(template.id){mutableStateOf(template.parameters.associate{it.name to it.defaultValue})}
     var time by remember{mutableStateOf("18:00")};var days by remember{mutableStateOf("7")}

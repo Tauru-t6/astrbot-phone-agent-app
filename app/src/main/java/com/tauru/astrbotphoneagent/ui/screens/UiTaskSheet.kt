@@ -49,8 +49,7 @@ internal fun UiTaskSheet(appState: AppState, onShowApprovals: (() -> Unit)? = nu
 
     LaunchedEffect(overview.devices, overview.currentDeviceId, overview.defaultDeviceId) {
         if (selectedDeviceId.isBlank()) {
-            selectedDeviceId = overview.devices.firstOrNull { it.deviceId == overview.currentDeviceId }?.deviceId
-                ?: overview.defaultDeviceId.takeIf { id -> overview.devices.any { it.deviceId == id } }.orEmpty()
+            selectedDeviceId = overview.devices.firstOrNull { it.role == "bot" }?.deviceId.orEmpty()
         }
     }
     LaunchedEffect(capability.maxSteps) {

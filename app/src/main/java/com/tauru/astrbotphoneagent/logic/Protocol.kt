@@ -50,10 +50,22 @@ val COMMAND_ACTIONS: Set<String> = setOf(
     "wake_screen", "home", "back", "screenshot", "screen_text",
     "suspend_app", "unsuspend_app", "suspend_video_apps", "unsuspend_video_apps",
     "location", "usage_stats", "send_notification", "ping",
-    // UI automation, at parity with the OperitAI backend.
     "tap", "long_press", "swipe", "scroll", "input_text", "key_event",
     "ui_snapshot", "ui_action", "ui_visual_snapshot", "ui_visual_action",
 )
+
+/**
+ * Personal (primary) phone only allows sensing, reminders, and night-guard
+ * suspend/unsuspend. UI automation and remote control actions are Bot-only.
+ */
+val PERSONAL_ALLOWED_ACTIONS: Set<String> = setOf(
+    "ping", "status", "quick_status", "foreground_app", "location", "usage_stats",
+    "send_notification",
+    "suspend_app", "unsuspend_app", "suspend_video_apps", "unsuspend_video_apps",
+)
+
+fun allowedCommandActions(isBotDevice: Boolean): Set<String> =
+    if (isBotDevice) COMMAND_ACTIONS else PERSONAL_ALLOWED_ACTIONS
 
 // Largest coordinate the input actions accept, mirroring the plugin check.
 const val MAX_INPUT_COORDINATE = 10_000
@@ -67,13 +79,20 @@ val ALLOWED_KEY_CODES: Set<Int> = setOf(
     85, 87, 88, 92, 93, 111, 112, 122, 123, 187,
 )
 
-/** Actions that require an in-app confirmation dialog before executing. */
+/**
+ * Actions that require an in-app confirmation dialog before executing. Mirrors
+ * DANGEROUS_ACTIONS in device_app.py: open_app/back/home and unsuspend stay out
+ * on purpose (first steps of approved Bot UI tasks, night-guard auto restore).
+ */
 val DANGEROUS_ACTIONS: Set<String> = setOf(
     "close_app", "suspend_app", "suspend_video_apps", "send_notification",
     "location", "screen_text", "screenshot",
     "tap", "long_press", "swipe", "scroll", "input_text", "key_event",
     "ui_snapshot", "ui_action", "ui_visual_snapshot", "ui_visual_action",
 )
+
+fun allowedDangerousActions(isBotDevice: Boolean): Set<String> =
+    DANGEROUS_ACTIONS.intersect(allowedCommandActions(isBotDevice))
 
 @Serializable
 data class DeviceRegisterPayload(

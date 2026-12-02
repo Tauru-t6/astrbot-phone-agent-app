@@ -47,7 +47,8 @@ class CommandRunner(private val context: Context, private val executor: ShizukuC
                 if (cached != null) return@withLock cached
             }
             val invalid = commandValidationError(envelope, System.currentTimeMillis() / 1000.0,
-                requireTargetDevice = BuildConfig.IS_BOT_DEVICE)
+                requireTargetDevice = BuildConfig.IS_BOT_DEVICE,
+                isBotDevice = BuildConfig.IS_BOT_DEVICE)
             if (invalid != null) return@withLock envelope.result(false, code = "invalid_command", error = invalid)
             val interrupted = envelope.result(false, code = "interrupted", error = "上次执行被中断，结果未知，请检查后重新发起")
             // Mark before changing phone state. A killed process must not replay it.

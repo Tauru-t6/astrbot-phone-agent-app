@@ -9,6 +9,12 @@ import com.tauru.astrbotphoneagent.data.ConnectionSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+internal fun canonicalOrigin(rawUrl: String): String {
+    val parsed = rawUrl.trim().toHttpUrlOrNull() ?: return ""
+    return "${parsed.scheme.lowercase()}://${parsed.host.lowercase()}:${parsed.port}"
+}
 
 private val Context.logicDataStore by preferencesDataStore(name = "logic_config")
 
@@ -28,6 +34,10 @@ class LogicConfig(private val context: Context) {
         val sharedToken = stringPreferencesKey("shared_token")
         val relayBaseUrl = stringPreferencesKey("relay_base_url")
         val relayToken = stringPreferencesKey("relay_token")
+        val pluginTokenOrigin = stringPreferencesKey("plugin_token_origin")
+        val sharedTokenOrigin = stringPreferencesKey("shared_token_origin")
+        val relayTokenOrigin = stringPreferencesKey("relay_token_origin")
+        val openApiKeyOrigin = stringPreferencesKey("openapi_key_origin")
         val deviceName = stringPreferencesKey("device_name")
         val autoApproveActions = stringPreferencesKey("auto_approve_actions")
         val notificationForwarding = booleanPreferencesKey("notification_forwarding")
@@ -61,7 +71,8 @@ class LogicConfig(private val context: Context) {
         // Sensitive actions still prompt on the phone unless the user lists them
         // here. A screenshot is user-requested and delivered to the user's own
         // conversation, so it is pre-approved; screen_text is not.
-        const val DEFAULT_AUTO_APPROVE = "screenshot"
+        val DEFAULT_AUTO_APPROVE: String
+            get() = if (com.tauru.astrbotphoneagent.BuildConfig.IS_BOT_DEVICE) "screenshot" else ""
     }
 
     val astrbotBaseUrl: Flow<String> = context.logicDataStore.data.map { it[Keys.astrbotBaseUrl] ?: DEFAULT_ASTRBOT_URL }
@@ -103,6 +114,10 @@ class LogicConfig(private val context: Context) {
     suspend fun pluginJwt(): String = pluginJwt.first()
     suspend fun relayUrl(): String = relayBaseUrl.first().trimEnd('/')
     suspend fun relayTokenValue(): String = relayToken.first()
+    suspend fun pluginTokenOrigin(): String = context.logicDataStore.data.first()[Keys.pluginTokenOrigin].orEmpty()
+    suspend fun sharedTokenOrigin(): String = context.logicDataStore.data.first()[Keys.sharedTokenOrigin].orEmpty()
+    suspend fun relayTokenOrigin(): String = context.logicDataStore.data.first()[Keys.relayTokenOrigin].orEmpty()
+    suspend fun openApiKeyOrigin(): String = context.logicDataStore.data.first()[Keys.openApiKeyOrigin].orEmpty()
     suspend fun autoApproveActions(): Set<String> =
         autoApproveActionsFlow.first().split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     suspend fun notificationForwarding(): Boolean = notificationForwardingFlow.first()
@@ -143,6 +158,10 @@ class LogicConfig(private val context: Context) {
                     "shared_token" -> Keys.sharedToken
                     "relay_base_url" -> Keys.relayBaseUrl
                     "relay_token" -> Keys.relayToken
+                    "plugin_token_origin" -> Keys.pluginTokenOrigin
+                    "shared_token_origin" -> Keys.sharedTokenOrigin
+                    "relay_token_origin" -> Keys.relayTokenOrigin
+                    "openapi_key_origin" -> Keys.openApiKeyOrigin
                     "device_name" -> Keys.deviceName
                     "auto_approve_actions" -> Keys.autoApproveActions
                     "health_last_upload" -> Keys.healthLastUpload

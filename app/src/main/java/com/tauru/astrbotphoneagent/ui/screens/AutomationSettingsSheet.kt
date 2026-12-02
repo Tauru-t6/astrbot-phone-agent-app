@@ -140,10 +140,13 @@ internal fun AutomationSettingsSheet(appState: AppState, onDismiss: () -> Unit) 
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text("连续界面任务需要在执行设备上手动开启「读取界面节点」和「操作界面」。这些开关对已连接服务器的同类命令持续有效，可随时关闭；服务端每次任务仍需单独核对范围并批准。",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (BuildConfig.IS_BOT_DEVICE) {
+                Text("连续界面任务需要在执行设备上手动开启「读取界面节点」和「操作界面」。这些开关对已连接服务器的同类命令持续有效，可随时关闭；服务端每次任务仍需单独核对范围并批准。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            val visibleDangerous = com.tauru.astrbotphoneagent.logic.allowedDangerousActions(BuildConfig.IS_BOT_DEVICE)
             for ((key, label, detail) in ACTION_LABELS) {
-                if (key !in DANGEROUS_ACTIONS) continue
+                if (key !in visibleDangerous) continue
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(label, style = MaterialTheme.typography.titleSmall)

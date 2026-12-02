@@ -35,8 +35,11 @@ internal object DevicePairingClient {
                 throw ApiException("配对未返回有效设备凭据")
             // Per-device pairing starts with a direct route. It never inherits
             // the global Dashboard or Relay credentials from a QR payload.
+            val origin = canonicalOrigin(pluginUrl)
             mapOf("plugin_base_url" to pluginUrl,"plugin_jwt" to token,"shared_token" to shared,
-                "relay_base_url" to "","relay_token" to "","astrbot_base_url" to "")
+                "plugin_token_origin" to origin,"shared_token_origin" to origin,
+                "relay_base_url" to "","relay_token" to "","relay_token_origin" to "",
+                "astrbot_base_url" to "","openapi_key" to "","openapi_key_origin" to "")
         }
     }
 }

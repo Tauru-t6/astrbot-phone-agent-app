@@ -497,7 +497,7 @@ class RealAppState(context: Context) : AppState {
         }
         val taskId = "t-${UUID.randomUUID()}"
         actionIds[taskId] = actionId
-        val command = CommandEnvelope(commandId = taskId, action = commandAction,
+        val command = CommandEnvelope(commandId = taskId, targetDeviceId = DeviceIdentity.deviceId(appContext), action = commandAction,
             args = if (commandAction == "location") mapOf("high_accuracy" to "false") else emptyMap(),
             createdAtEpochSec = now() / 1000.0, dangerous = action.dangerous, deadline = 120)
         upsertTask(AgentTask(taskId, action.title, TaskStatus.PENDING, now(), null, null, null, canCancel = true))
@@ -773,7 +773,7 @@ class RealAppState(context: Context) : AppState {
         if (request.deviceId.isBlank()) return ActionFeedback(false, "请选择执行设备")
         val selected = current.devices.firstOrNull { it.deviceId == request.deviceId }
             ?: return ActionFeedback(false, "该设备已不在注册列表，请刷新")
-        if (selected.role !in setOf("personal", "bot")) return ActionFeedback(false, "请先为这台设备明确分配用途")
+        if (selected.role != "bot") return ActionFeedback(false, "UI 自动化任务仅允许在 Bot 专用机上执行")
         return try {
             client.proposeUiTask(request)
             bridge.refreshServerState()
@@ -858,10 +858,53 @@ class RealAppState(context: Context) : AppState {
         if (replacements.values.any { it.any { character -> character.isISOControl() } })
             return@withLock ActionFeedback(false, "令牌中不能包含换行或控制字符")
         try {
-            val values = mutableMapOf("astrbot_base_url" to update.serverUrl.trim().trimEnd('/'),
-                "plugin_base_url" to update.pluginUrl.trim().trimEnd('/'), "relay_base_url" to update.relayUrl.trim().trimEnd('/'),
-                "chat_username" to update.chatUsername.trim(), "chat_session" to LogicConfig.DEFAULT_SESSION)
-            replacements.filterValues { it.isNotBlank() }.forEach { (key, value) -> values[key] = value.trim() }
+            val newServerUrl = update.serverUrl.trim().trimEnd('/')
+            val newPluginUrl = update.pluginUrl.trim().trimEnd('/')
+            val newRelayUrl = update.relayUrl.trim().trimEnd('/')
+            val oldServerOrigin = canonicalOrigin(config.astrbotUrl())
+            val oldPluginOrigin = canonicalOrigin(config.pluginUrl())
+            val oldRelayOrigin = canonicalOrigin(config.relayUrl())
+            val newServerOrigin = canonicalOrigin(newServerUrl)
+            val newPluginOrigin = canonicalOrigin(newPluginUrl)
+            val newRelayOrigin = canonicalOrigin(newRelayUrl)
+
+            val values = mutableMapOf(
+                "astrbot_base_url" to newServerUrl,
+                "plugin_base_url" to newPluginUrl,
+                "relay_base_url" to newRelayUrl,
+                "chat_username" to update.chatUsername.trim(),
+                "chat_session" to LogicConfig.DEFAULT_SESSION,
+            )
+            // R05: Bind credentials to canonical (scheme, host, port). Crossing
+            // origin or downgrading HTTPS clears old secrets unless replaced.
+            if (update.apiKey.isNotBlank()) {
+                values["openapi_key"] = update.apiKey.trim()
+                values["openapi_key_origin"] = newServerOrigin
+            } else if (newServerOrigin != oldServerOrigin || newServerOrigin.isEmpty()) {
+                values["openapi_key"] = ""
+                values["openapi_key_origin"] = ""
+            }
+            if (update.pluginToken.isNotBlank()) {
+                values["plugin_jwt"] = update.pluginToken.trim()
+                values["plugin_token_origin"] = newPluginOrigin
+            } else if (newPluginOrigin != oldPluginOrigin || newPluginOrigin.isEmpty()) {
+                values["plugin_jwt"] = ""
+                values["plugin_token_origin"] = ""
+            }
+            if (update.sharedToken.isNotBlank()) {
+                values["shared_token"] = update.sharedToken.trim()
+                values["shared_token_origin"] = newPluginOrigin
+            } else if (newPluginOrigin != oldPluginOrigin || newPluginOrigin.isEmpty()) {
+                values["shared_token"] = ""
+                values["shared_token_origin"] = ""
+            }
+            if (update.relayToken.isNotBlank()) {
+                values["relay_token"] = update.relayToken.trim()
+                values["relay_token_origin"] = newRelayOrigin
+            } else if (newRelayOrigin != oldRelayOrigin || newRelayOrigin.isEmpty()) {
+                values["relay_token"] = ""
+                values["relay_token_origin"] = ""
+            }
             config.update(values)
             bridge.stop()
             bridge.start()

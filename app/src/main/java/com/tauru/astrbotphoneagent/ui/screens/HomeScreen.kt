@@ -101,7 +101,11 @@ fun HomeScreen(appState: AppState, onQuickAction: (String) -> Unit) {
             }
         }
         LifeActivityEntrances(tasks.size, reminders.size) { panel = it }
-        val visibleActions = if (BuildConfig.IS_BOT_DEVICE) actions.filter { it.id !in setOf("focus_mode", "night_mode", "release_apps") } else actions
+        val visibleActions = if (BuildConfig.IS_BOT_DEVICE) {
+            actions.filter { it.id !in setOf("focus_mode", "night_mode", "release_apps") }
+        } else {
+            actions.filter { it.id != "screenshot" }
+        }
         if (visibleActions.isNotEmpty()) QuickActionsSection(visibleActions, onQuickAction)
         ForegroundRow(status)
     }
@@ -130,8 +134,10 @@ private fun DeviceConnectionCard(
     val detail = when {
         needsSetup -> "填入服务器地址，让手机与助手保持联系"
         diagnostics?.pluginConnected != true -> "查看连接设置与诊断"
-        diagnostics.shizukuReady -> "手机控制已就绪"
-        else -> "手机控制待就绪 · 前往查看权限"
+        diagnostics.shizukuReady ->
+            if (BuildConfig.IS_BOT_DEVICE) "手机控制已就绪" else "守护与提醒已就绪"
+        else ->
+            if (BuildConfig.IS_BOT_DEVICE) "手机控制待就绪 · 前往查看权限" else "夜间守护待就绪 · 前往查看权限"
     }
     val shape = RoundedCornerShape(22.dp)
     GlassCard(Modifier.fillMaxWidth().clip(shape).clickable(enabled = settings != null, role = Role.Button, onClick = onClick), shape = shape, alpha = .80f, elevation = 1.dp) {

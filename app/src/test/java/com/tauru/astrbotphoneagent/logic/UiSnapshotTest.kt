@@ -173,8 +173,9 @@ class UiSnapshotTest {
         assertFalse(targetDeviceMismatch(command.copy(targetDeviceId=null),"phone-b"))
         assertTrue(targetDeviceMismatch(command.copy(targetDeviceId=""),"phone-b"))
         for (action in listOf("ui_snapshot", "ui_action")) {
-            assertNotNull(commandValidationError(command.copy(action = action, targetDeviceId = null), 2.0))
-            assertNull(commandValidationError(command.copy(action = action), 2.0))
+            assertNotNull(commandValidationError(command.copy(action = action, targetDeviceId = null), 2.0, requireTargetDevice = true, isBotDevice = true))
+            assertNull(commandValidationError(command.copy(action = action), 2.0, requireTargetDevice = true, isBotDevice = true))
+            assertNotNull(commandValidationError(command.copy(action = action), 2.0, requireTargetDevice = false, isBotDevice = false))
         }
         assertNotNull(commandValidationError(command.copy(targetDeviceId = " "), 2.0))
     }

@@ -145,9 +145,29 @@ class AstrBotClient(private val config: LogicConfig) {
     // at the cost of back-pressuring the OkHttp reader thread.
     }.buffer(64, BufferOverflow.SUSPEND)
 
+    private suspend fun authorizedPluginToken(targetUrl: String): String {
+        val token = config.pluginJwt()
+        if (token.isBlank()) return ""
+        val bound = config.pluginTokenOrigin()
+        val actual = canonicalOrigin(targetUrl)
+        if (bound.isNotEmpty() && bound != actual) return ""
+        return token
+    }
+
+    private suspend fun authorizedRelayToken(targetUrl: String): String {
+        val token = config.relayTokenValue()
+        if (token.isBlank()) return ""
+        val bound = config.relayTokenOrigin()
+        val actual = canonicalOrigin(targetUrl)
+        if (bound.isNotEmpty() && bound != actual) return ""
+        return token
+    }
+
     /** POST plugin/device/register with this phone's direct endpoint. */
     suspend fun registerDevice(deviceId: String, baseUrl: String, tokenFingerprint: String, baseUrls: List<String> = listOf(baseUrl)): Boolean {
         val url = config.pluginUrl().trimEnd('/') + "/device/register"
+        val token = authorizedPluginToken(url)
+        if (token.isBlank()) return false
         val payload = JSONObject()
             .put("device_id", deviceId)
             .put("device_kind", if (BuildConfig.IS_BOT_DEVICE) "bot" else "personal")
@@ -159,7 +179,7 @@ class AstrBotClient(private val config: LogicConfig) {
         val request = Request.Builder()
             .url(url)
             // The /api/plug router authenticates dashboard JWTs only.
-            .header("Authorization", "Bearer ${config.pluginJwt()}")
+            .header("Authorization", "Bearer $token")
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         return executeForSuccess(request)
@@ -169,9 +189,11 @@ class AstrBotClient(private val config: LogicConfig) {
     suspend fun fetchTimeline(since: Double, limit: Int = 50): List<JSONObject> {
         val url = config.pluginUrl().trimEnd('/') +
             "/device/timeline?since=$since&limit=$limit&device_id=${DeviceIdentity.deviceId()}"
+        val token = authorizedPluginToken(url)
+        if (token.isBlank()) return emptyList()
         val request = Request.Builder()
             .url(url)
-            .header("Authorization", "Bearer ${config.pluginJwt()}")
+            .header("Authorization", "Bearer $token")
             .get()
             .build()
         val body = executeForBody(request) ?: return emptyList()
@@ -253,6 +275,8 @@ class AstrBotClient(private val config: LogicConfig) {
     /** Periodic device-status heartbeat for the night guard foreground source. */
     suspend fun postDeviceStatus(snapshot: DeviceStatusSnapshot): JSONObject {
         val url = config.pluginUrl().trimEnd('/') + "/device/status"
+        val token = authorizedPluginToken(url)
+        if (token.isBlank()) throw ApiException("请先为当前服务器填写有效令牌")
         val payload = JSONObject()
             .put("device_id", DeviceIdentity.deviceId())
             .put("app_version", snapshot.appVersion ?: "")
@@ -267,7 +291,7 @@ class AstrBotClient(private val config: LogicConfig) {
             .toString()
         val request = Request.Builder()
             .url(url)
-            .header("Authorization", "Bearer ${config.pluginJwt()}")
+            .header("Authorization", "Bearer $token")
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         val body = executeForBody(request) ?: throw ApiException("服务器返回了空响应")
@@ -283,7 +307,7 @@ class AstrBotClient(private val config: LogicConfig) {
                 path.startsWith("/app/health/") || path == "/sleep_mode" || path == "/app_policy"))
             throw ApiException("此功能仅适用于个人手机")
         val pluginUrl = config.pluginUrl()
-        val token = config.pluginJwt()
+        val token = authorizedPluginToken(pluginUrl)
         if (pluginUrl.isBlank() || token.isBlank()) throw ApiException("请先在设置中填写插件地址和令牌")
         val builder = Request.Builder().url(pluginUrl + path)
             .header("Authorization", "Bearer $token")
@@ -306,7 +330,8 @@ class AstrBotClient(private val config: LogicConfig) {
     suspend fun relayPoll(deviceId: String): CommandEnvelope? {
         val relayUrl = config.relayUrl()
         if (relayUrl.isBlank()) return null
-        val token = config.relayTokenValue()
+        val token = authorizedRelayToken(relayUrl)
+        if (token.isBlank()) return null
         if (BuildConfig.IS_BOT_DEVICE) {
             // An old relay ignores targeting query parameters and can consume
             // the personal phone's legacy task. Check capability before polling.
@@ -340,7 +365,8 @@ class AstrBotClient(private val config: LogicConfig) {
     /** Relay queue: report a command result back to the plugin. */
     suspend fun relayReportResult(envelope: ResultEnvelope): Boolean {
         val url = config.relayUrl().trimEnd('/') + "/result"
-        val token = config.relayTokenValue()
+        val token = authorizedRelayToken(url)
+        if (token.isBlank()) return false
         val deviceId = DeviceIdentity.deviceId()
         val payload = JSONObject()
             .put("task_id", relayTaskIds[envelope.commandId] ?: return false)

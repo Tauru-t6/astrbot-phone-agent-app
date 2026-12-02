@@ -80,7 +80,7 @@ internal fun PermissionSettingsSheet(appState: AppState, onDismiss: () -> Unit) 
                 if (intent == null) feedback = ActionFeedback(false, "没有找到 Shizuku，请先安装并启动。") else openSettings(intent)
             }, modifier = Modifier.fillMaxWidth()) { Text("打开 Shizuku") }
             HorizontalDivider(Modifier.padding(vertical = 4.dp))
-            PhoneControlInputMethodEntry()
+            if (BuildConfig.IS_BOT_DEVICE) PhoneControlInputMethodEntry()
             PermissionEntry("使用情况访问", "用于读取屏幕使用时间和应用使用统计。") {
                 openSettings(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:${context.packageName}")))
             }
