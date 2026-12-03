@@ -80,6 +80,9 @@ class RealAppState(context: Context) : AppState {
         runner.autoApproveActions = { autoApprove }
         runner.onCommandFinished = { command, result -> finishTask(command, result) }
         scope.launch(Dispatchers.IO) {
+            // Bind legacy (0.5.x) credentials before any request goes out.
+            // On failure nothing is bound and validators stay fail-closed.
+            runCatching { config.migrateCredentialOrigins() }
             autoApprove = runCatching { config.autoApproveActions() }.getOrDefault(emptySet())
             _automation.value = AutomationSettings(
                 autoApproveActions = autoApprove,

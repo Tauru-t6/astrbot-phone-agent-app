@@ -47,9 +47,17 @@ class AstrBotClient(private val config: LogicConfig) {
     }
 
     fun chatStream(message: String): Flow<ChatStreamEvent> = callbackFlow {
-        val url = config.astrbotBaseUrl.first().trimEnd('/') + "/api/v1/chat"
-        val apiKey = config.apiKey()
-        val username = config.username()
+        val credentials = config.credentials()
+        val url = credentials.serverUrl + "/api/v1/chat"
+        // The key must be bound to this server's origin; never send it blind.
+        val apiKey = authorizedOpenApiKey(credentials)
+        if (apiKey.isBlank()) {
+            // The local emit() helper is declared below; use the channel directly.
+            trySend(ChatStreamEvent.Failed("API Key 未绑定到当前服务器地址，请在设置中重新填写服务器地址和 API Key"))
+            close()
+            return@callbackFlow
+        }
+        val username = credentials.chatUsername
         val session = config.session()
         val payload = JSONObject()
             .put("username", username)
@@ -145,28 +153,21 @@ class AstrBotClient(private val config: LogicConfig) {
     // at the cost of back-pressuring the OkHttp reader thread.
     }.buffer(64, BufferOverflow.SUSPEND)
 
-    private suspend fun authorizedPluginToken(targetUrl: String): String {
-        val token = config.pluginJwt()
-        if (token.isBlank()) return ""
-        val bound = config.pluginTokenOrigin()
-        val actual = canonicalOrigin(targetUrl)
-        if (bound.isNotEmpty() && bound != actual) return ""
-        return token
-    }
+    private suspend fun authorizedPluginToken(credentials: LogicConfig.Credentials): String =
+        authorizedCredential(credentials.pluginJwt, credentials.pluginTokenOrigin, credentials.pluginUrl)
 
-    private suspend fun authorizedRelayToken(targetUrl: String): String {
-        val token = config.relayTokenValue()
-        if (token.isBlank()) return ""
-        val bound = config.relayTokenOrigin()
-        val actual = canonicalOrigin(targetUrl)
-        if (bound.isNotEmpty() && bound != actual) return ""
-        return token
-    }
+    private suspend fun authorizedRelayToken(credentials: LogicConfig.Credentials): String =
+        authorizedCredential(credentials.relayToken, credentials.relayTokenOrigin, credentials.relayUrl)
+
+    /** The OpenAPI key is only ever sent to the chat endpoint. */
+    private fun authorizedOpenApiKey(credentials: LogicConfig.Credentials): String =
+        authorizedCredential(credentials.openApiKey, credentials.openApiKeyOrigin, credentials.serverUrl)
 
     /** POST plugin/device/register with this phone's direct endpoint. */
     suspend fun registerDevice(deviceId: String, baseUrl: String, tokenFingerprint: String, baseUrls: List<String> = listOf(baseUrl)): Boolean {
-        val url = config.pluginUrl().trimEnd('/') + "/device/register"
-        val token = authorizedPluginToken(url)
+        val credentials = config.credentials()
+        val url = credentials.pluginUrl + "/device/register"
+        val token = authorizedPluginToken(credentials)
         if (token.isBlank()) return false
         val payload = JSONObject()
             .put("device_id", deviceId)
@@ -187,9 +188,10 @@ class AstrBotClient(private val config: LogicConfig) {
 
     /** Timeline sync: fetch items newer than [since] from the plugin. */
     suspend fun fetchTimeline(since: Double, limit: Int = 50): List<JSONObject> {
-        val url = config.pluginUrl().trimEnd('/') +
+        val credentials = config.credentials()
+        val url = credentials.pluginUrl +
             "/device/timeline?since=$since&limit=$limit&device_id=${DeviceIdentity.deviceId()}"
-        val token = authorizedPluginToken(url)
+        val token = authorizedPluginToken(credentials)
         if (token.isBlank()) return emptyList()
         val request = Request.Builder()
             .url(url)
@@ -274,8 +276,9 @@ class AstrBotClient(private val config: LogicConfig) {
 
     /** Periodic device-status heartbeat for the night guard foreground source. */
     suspend fun postDeviceStatus(snapshot: DeviceStatusSnapshot): JSONObject {
-        val url = config.pluginUrl().trimEnd('/') + "/device/status"
-        val token = authorizedPluginToken(url)
+        val credentials = config.credentials()
+        val url = credentials.pluginUrl + "/device/status"
+        val token = authorizedPluginToken(credentials)
         if (token.isBlank()) throw ApiException("请先为当前服务器填写有效令牌")
         val payload = JSONObject()
             .put("device_id", DeviceIdentity.deviceId())
@@ -306,8 +309,9 @@ class AstrBotClient(private val config: LogicConfig) {
         if (BuildConfig.IS_BOT_DEVICE && (path.startsWith("/app/reminders") ||
                 path.startsWith("/app/health/") || path == "/sleep_mode" || path == "/app_policy"))
             throw ApiException("此功能仅适用于个人手机")
-        val pluginUrl = config.pluginUrl()
-        val token = authorizedPluginToken(pluginUrl)
+        val credentials = config.credentials()
+        val pluginUrl = credentials.pluginUrl
+        val token = authorizedPluginToken(credentials)
         if (pluginUrl.isBlank() || token.isBlank()) throw ApiException("请先在设置中填写插件地址和令牌")
         val builder = Request.Builder().url(pluginUrl + path)
             .header("Authorization", "Bearer $token")
@@ -328,9 +332,10 @@ class AstrBotClient(private val config: LogicConfig) {
 
     /** Relay queue: claim the next envelope for this device, if any. */
     suspend fun relayPoll(deviceId: String): CommandEnvelope? {
-        val relayUrl = config.relayUrl()
+        val credentials = config.credentials()
+        val relayUrl = credentials.relayUrl
         if (relayUrl.isBlank()) return null
-        val token = authorizedRelayToken(relayUrl)
+        val token = authorizedRelayToken(credentials)
         if (token.isBlank()) return null
         if (BuildConfig.IS_BOT_DEVICE) {
             // An old relay ignores targeting query parameters and can consume
@@ -364,8 +369,9 @@ class AstrBotClient(private val config: LogicConfig) {
 
     /** Relay queue: report a command result back to the plugin. */
     suspend fun relayReportResult(envelope: ResultEnvelope): Boolean {
-        val url = config.relayUrl().trimEnd('/') + "/result"
-        val token = authorizedRelayToken(url)
+        val credentials = config.credentials()
+        val url = credentials.relayUrl + "/result"
+        val token = authorizedRelayToken(credentials)
         if (token.isBlank()) return false
         val deviceId = DeviceIdentity.deviceId()
         val payload = JSONObject()
@@ -385,8 +391,10 @@ class AstrBotClient(private val config: LogicConfig) {
 
     /** Relay queue lease renewal for long-running commands. */
     suspend fun relayRenew(taskId: String): Boolean {
-        val url = config.relayUrl().trimEnd('/') + "/renew"
-        val token = config.relayTokenValue()
+        val credentials = config.credentials()
+        val url = credentials.relayUrl + "/renew"
+        val token = authorizedRelayToken(credentials)
+        if (token.isBlank()) return false
         val payload = JSONObject().put("task_id", taskId).toString()
         val request = Request.Builder()
             .url(url)

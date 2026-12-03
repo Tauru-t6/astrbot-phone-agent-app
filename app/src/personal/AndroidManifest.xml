@@ -12,6 +12,10 @@
     </queries>
 
     <application>
+        <!-- Lint reads this flavor overlay before manifest merging. Keep the
+             foreground-service contract explicit here, as the Bot overlay does. -->
+        <service android:name="com.tauru.astrbotphoneagent.PhoneConnectionService"
+            android:exported="false" android:foregroundServiceType="connectedDevice" />
         <activity android:name="com.tauru.astrbotphoneagent.HealthPrivacyActivity" android:exported="true">
             <intent-filter>
                 <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />

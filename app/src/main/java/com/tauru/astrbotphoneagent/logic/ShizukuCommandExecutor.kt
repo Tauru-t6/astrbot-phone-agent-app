@@ -75,7 +75,9 @@ class ShizukuCommandExecutor(private val context: Context) {
             when (action) {
                 "open_app" -> shellOnce(AppEntryPoint.command(requirePackage(args),args["entry_point"]?:"app_home"))
                 "close_app" -> shellOnce("am force-stop " + requirePackage(args))
-                "foreground_app" -> CommandOutcome.Ok("""{"package":"""" + foregroundPackageOnly() + """"}""")
+                "foreground_app" -> CommandOutcome.Ok(JSONObject().put("package", foregroundPackageOnly())
+                    // Same unit as the heartbeat: epoch seconds.
+                    .put("reported_at", System.currentTimeMillis() / 1000.0).toString())
                 "lock_screen" -> shellOnce("input keyevent 223")
                 "wake_screen" -> shellOnce("input keyevent 224")
                 "home" -> shellOnce("input keyevent 3")
@@ -528,6 +530,8 @@ class ShizukuCommandExecutor(private val context: Context) {
             .put("shell_mode", sessionMode())
             .put("last_shell_ms", lastShellMillis)
             .put("screen_interactive", if (screenInteractive == null) JSONObject.NULL else screenInteractive)
+            // Same unit as the heartbeat: epoch seconds.
+            .put("reported_at", System.currentTimeMillis() / 1000.0)
             .toString()
         return CommandOutcome.Ok(output)
     }
@@ -565,6 +569,9 @@ class ShizukuCommandExecutor(private val context: Context) {
             .put("shell_mode", sessionMode())
             .put("last_shell_ms", lastShellMillis)
             .put("foreground_debug", if (sessionError.isBlank()) foregroundDebug else (foregroundDebug + "|" + sessionError).take(160))
+            // Same unit as the heartbeat: epoch seconds. The server refuses a
+            // status sample without a trustworthy sample time.
+            .put("reported_at", System.currentTimeMillis() / 1000.0)
             .toString()
         return CommandOutcome.Ok(output)
     }

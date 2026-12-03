@@ -1,6 +1,7 @@
 package com.tauru.astrbotphoneagent.logic
 
 import android.content.Context
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -14,6 +15,44 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 internal fun canonicalOrigin(rawUrl: String): String {
     val parsed = rawUrl.trim().toHttpUrlOrNull() ?: return ""
     return "${parsed.scheme.lowercase()}://${parsed.host.lowercase()}:${parsed.port}"
+}
+
+/**
+ * The stored credential for a request to [targetUrl], or "" when it must not
+ * be sent. Fails closed: no credential leaves this phone unless it is bound
+ * to exactly the request's origin, so an unbound legacy token is refused.
+ */
+internal fun authorizedCredential(token: String, boundOrigin: String, targetUrl: String): String {
+    if (token.isBlank()) return ""
+    val actual = canonicalOrigin(targetUrl)
+    if (boundOrigin.isBlank() || actual.isBlank() || boundOrigin != actual) return ""
+    return token
+}
+
+/**
+ * Origin bindings a 0.5.x install is missing: each stored token whose origin is
+ * still empty is bound to the origin of the URL it is sent to. An existing
+ * binding is never rewritten, and an unparseable URL binds nothing.
+ */
+internal fun legacyOriginBindings(
+    pluginUrl: String, relayUrl: String, serverUrl: String,
+    pluginJwt: String, sharedToken: String, relayToken: String, openApiKey: String,
+    pluginTokenOrigin: String, sharedTokenOrigin: String, relayTokenOrigin: String, openApiKeyOrigin: String,
+): Map<String, String> {
+    fun binding(token: String, bound: String, targetUrl: String): String? {
+        if (token.isBlank() || bound.isNotBlank()) return null
+        return canonicalOrigin(targetUrl).takeIf { it.isNotEmpty() }
+    }
+    val plugin = binding(pluginJwt, pluginTokenOrigin, pluginUrl)
+    val shared = binding(sharedToken, sharedTokenOrigin, pluginUrl)
+    val relay = binding(relayToken, relayTokenOrigin, relayUrl)
+    val openApi = binding(openApiKey, openApiKeyOrigin, serverUrl)
+    return buildMap {
+        if (plugin != null) put("plugin_token_origin", plugin)
+        if (shared != null) put("shared_token_origin", shared)
+        if (relay != null) put("relay_token_origin", relay)
+        if (openApi != null) put("openapi_key_origin", openApi)
+    }
 }
 
 private val Context.logicDataStore by preferencesDataStore(name = "logic_config")
@@ -114,10 +153,81 @@ class LogicConfig(private val context: Context) {
     suspend fun pluginJwt(): String = pluginJwt.first()
     suspend fun relayUrl(): String = relayBaseUrl.first().trimEnd('/')
     suspend fun relayTokenValue(): String = relayToken.first()
-    suspend fun pluginTokenOrigin(): String = context.logicDataStore.data.first()[Keys.pluginTokenOrigin].orEmpty()
-    suspend fun sharedTokenOrigin(): String = context.logicDataStore.data.first()[Keys.sharedTokenOrigin].orEmpty()
-    suspend fun relayTokenOrigin(): String = context.logicDataStore.data.first()[Keys.relayTokenOrigin].orEmpty()
-    suspend fun openApiKeyOrigin(): String = context.logicDataStore.data.first()[Keys.openApiKeyOrigin].orEmpty()
+
+    /**
+     * One DataStore snapshot of every credential-bearing URL/token/origin, so
+     * a request never mixes values from two different settings revisions.
+     */
+    data class Credentials(
+        val pluginUrl: String,
+        val pluginJwt: String,
+        val pluginTokenOrigin: String,
+        val sharedToken: String,
+        val sharedTokenOrigin: String,
+        val relayUrl: String,
+        val relayToken: String,
+        val relayTokenOrigin: String,
+        val serverUrl: String,
+        val openApiKey: String,
+        val openApiKeyOrigin: String,
+        val chatUsername: String,
+    )
+
+    suspend fun credentials(): Credentials {
+        val prefs = context.logicDataStore.data.first()
+        fun url(key: Preferences.Key<String>) = prefs[key].orEmpty().trimEnd('/')
+        fun value(key: Preferences.Key<String>) = prefs[key].orEmpty()
+        return Credentials(
+            pluginUrl = url(Keys.pluginBaseUrl),
+            pluginJwt = value(Keys.pluginJwt),
+            pluginTokenOrigin = value(Keys.pluginTokenOrigin),
+            sharedToken = value(Keys.sharedToken),
+            sharedTokenOrigin = value(Keys.sharedTokenOrigin),
+            relayUrl = url(Keys.relayBaseUrl),
+            relayToken = value(Keys.relayToken),
+            relayTokenOrigin = value(Keys.relayTokenOrigin),
+            serverUrl = url(Keys.astrbotBaseUrl),
+            openApiKey = value(Keys.openApiKey),
+            openApiKeyOrigin = value(Keys.openApiKeyOrigin),
+            chatUsername = value(Keys.chatUsername),
+        )
+    }
+
+    /**
+     * One-time upgrade for installs from before credentials were origin-bound:
+     * a stored token with no bound origin is bound to the origin it is sent to
+     * today. An existing binding is never changed. Returns the rebound keys.
+     */
+    suspend fun migrateCredentialOrigins(): Set<String> {
+        var migrated = emptySet<String>()
+        context.logicDataStore.edit { prefs ->
+            val updates = legacyOriginBindings(
+                pluginUrl = prefs[Keys.pluginBaseUrl].orEmpty(),
+                relayUrl = prefs[Keys.relayBaseUrl].orEmpty(),
+                serverUrl = prefs[Keys.astrbotBaseUrl].orEmpty(),
+                pluginJwt = prefs[Keys.pluginJwt].orEmpty(),
+                sharedToken = prefs[Keys.sharedToken].orEmpty(),
+                relayToken = prefs[Keys.relayToken].orEmpty(),
+                openApiKey = prefs[Keys.openApiKey].orEmpty(),
+                pluginTokenOrigin = prefs[Keys.pluginTokenOrigin].orEmpty(),
+                sharedTokenOrigin = prefs[Keys.sharedTokenOrigin].orEmpty(),
+                relayTokenOrigin = prefs[Keys.relayTokenOrigin].orEmpty(),
+                openApiKeyOrigin = prefs[Keys.openApiKeyOrigin].orEmpty(),
+            )
+            for ((name, value) in updates) {
+                val key = when (name) {
+                    "plugin_token_origin" -> Keys.pluginTokenOrigin
+                    "shared_token_origin" -> Keys.sharedTokenOrigin
+                    "relay_token_origin" -> Keys.relayTokenOrigin
+                    else -> Keys.openApiKeyOrigin
+                }
+                prefs[key] = value
+            }
+            migrated = updates.keys
+        }
+        return migrated
+    }
+
     suspend fun autoApproveActions(): Set<String> =
         autoApproveActionsFlow.first().split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     suspend fun notificationForwarding(): Boolean = notificationForwardingFlow.first()

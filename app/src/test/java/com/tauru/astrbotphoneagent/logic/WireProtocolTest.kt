@@ -44,4 +44,16 @@ class WireProtocolTest {
         assertNotNull(commandValidationError(command.copy(createdAtEpochSec=Double.NaN), 1000.0))
         assertNotNull(commandValidationError(command.copy(deadline=-1), 1000.0))
     }
+    @Test fun resultEnvelopeCarriesStatusOutputVerbatimIncludingReportedAt() {
+        // The server reads reported_at for freshness; nothing may strip it.
+        // Plain JVM: parse with kotlinx.serialization (org.json is an unmocked stub here).
+        val output = """{"foreground_package":"com.example","reported_at":1700000000.5}"""
+        val envelope = ResultEnvelope(commandId="c-status", success=true, action="status", output=output,
+            finishedAtEpochSec=1700000001.0)
+        val decoded = protocolJson.decodeFromString(ResultEnvelope.serializer(), protocolJson.encodeToString(ResultEnvelope.serializer(), envelope))
+        assertEquals(output, decoded.output)
+        val json = kotlinx.serialization.json.Json.parseToJsonElement(decoded.output!!).let { it as kotlinx.serialization.json.JsonObject }
+        assertEquals(1700000000.5, (json["reported_at"] as kotlinx.serialization.json.JsonPrimitive).content.toDouble(), 0.0)
+        assertEquals("com.example", (json["foreground_package"] as kotlinx.serialization.json.JsonPrimitive).content)
+    }
 }

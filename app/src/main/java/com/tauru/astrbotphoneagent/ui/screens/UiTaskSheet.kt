@@ -29,7 +29,7 @@ internal fun UiTaskSheet(appState: AppState, onShowApprovals: (() -> Unit)? = nu
     var selectedDeviceId by rememberSaveable { mutableStateOf("") }
     var devicesExpanded by remember { mutableStateOf(false) }
     var packagesExpanded by remember { mutableStateOf(false) }
-    var changingRole by remember { mutableStateOf(false) }
+    var roleTarget by remember { mutableStateOf<RegisteredPhone?>(null) }
     var busy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<ActionFeedback?>(null) }
     var submitted by remember { mutableStateOf(false) }
@@ -43,14 +43,15 @@ internal fun UiTaskSheet(appState: AppState, onShowApprovals: (() -> Unit)? = nu
     var resultCount by rememberSaveable { mutableStateOf("3") }
     var entryPoint by rememberSaveable { mutableStateOf("app_home") }
     val capability = overview.uiTask
-    val selectedDevice = overview.devices.firstOrNull { it.deviceId == selectedDeviceId }
+    // The server only accepts a Bot as executor; never offer other roles.
+    val botDevices = overview.devices.filter { it.role == "bot" }
+    val selectedDevice = botDevices.firstOrNull { it.deviceId == selectedDeviceId }
     val packageLabel = capability.packages.firstOrNull { it.packageName == targetPackage }?.name
     val serverReady = diagnostics.pluginConnected && capability.supported && capability.enabled && overview.taskExecuteEnabled
 
-    LaunchedEffect(overview.devices, overview.currentDeviceId, overview.defaultDeviceId) {
-        if (selectedDeviceId.isBlank()) {
-            selectedDeviceId = overview.devices.firstOrNull { it.role == "bot" }?.deviceId.orEmpty()
-        }
+    LaunchedEffect(botDevices, overview.currentDeviceId, overview.defaultDeviceId) {
+        // Re-select when the saved choice is gone or was never a Bot.
+        if (selectedDevice == null) selectedDeviceId = botDevices.firstOrNull()?.deviceId.orEmpty()
     }
     LaunchedEffect(capability.maxSteps) {
         stepCount = (stepCount.toIntOrNull() ?: 8).coerceIn(1, capability.maxSteps).toString()
@@ -81,13 +82,18 @@ internal fun UiTaskSheet(appState: AppState, onShowApprovals: (() -> Unit)? = nu
             }
 
             Text("执行设备", style = MaterialTheme.typography.titleSmall)
+            if (botDevices.isEmpty()) {
+                // No Bot is registered: say so instead of showing an empty dropdown.
+                Text("没有可用的 Bot 手机。界面任务只能在 Bot 专用机上执行，请先在服务器注册一台 Bot 设备。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             Box {
-                OutlinedButton(onClick = { devicesExpanded = true }, enabled = !busy && overview.devices.isNotEmpty(),
+                OutlinedButton(onClick = { devicesExpanded = true }, enabled = !busy && botDevices.isNotEmpty(),
                     modifier = Modifier.fillMaxWidth()) {
                     Text(selectedDevice?.let { "${it.label} · ${deviceRoleLabel(it.role)}${if (it.deviceId == overview.currentDeviceId) " · 本机" else ""}" } ?: "选择一台注册设备")
                 }
                 DropdownMenu(expanded = devicesExpanded, onDismissRequest = { devicesExpanded = false }) {
-                    overview.devices.forEach { phone ->
+                    botDevices.forEach { phone ->
                         DropdownMenuItem(text = { Text("${phone.label} · ${deviceRoleLabel(phone.role)} · ${if (phone.online) "在线" else "离线"}") },
                             onClick = { selectedDeviceId = phone.deviceId; devicesExpanded = false; edited() })
                     }
@@ -96,8 +102,17 @@ internal fun UiTaskSheet(appState: AppState, onShowApprovals: (() -> Unit)? = nu
             if (selectedDevice != null) {
                 Text("${selectedDevice.deviceId} · App ${selectedDevice.appVersion.ifBlank { "版本未知" }}", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (selectedDevice.role == "unassigned") Text("这台设备尚未分配用途，请先明确用途再发起任务。", style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { changingRole = true }, enabled = !busy) { Text("设置这台设备的用途") }
+                TextButton(onClick = { roleTarget = selectedDevice }, enabled = !busy) { Text("设置这台设备的用途") }
+            }
+            // Role assignment must stay reachable: the executor list only offers
+            // Bots, so an unassigned device is promoted from here instead.
+            val unassignedDevices = overview.devices.filter { it.role == "unassigned" }
+            if (unassignedDevices.isNotEmpty()) {
+                Text("有 ${unassignedDevices.size} 台设备尚未分配用途。只有分配为 Bot 手机后才能执行界面任务。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                unassignedDevices.forEach { phone ->
+                    TextButton(onClick = { roleTarget = phone }, enabled = !busy) { Text("为「${phone.label}」设置用途") }
+                }
             }
             if (selectedDevice?.deviceId == overview.currentDeviceId) {
                 PhoneControlInputMethodEntry()
@@ -207,19 +222,19 @@ internal fun UiTaskSheet(appState: AppState, onShowApprovals: (() -> Unit)? = nu
                         submitted = feedback?.success == true
                     } finally { busy = false }
                 }
-            }, enabled = serverReady && !busy && !submitted && selectedDevice?.role in setOf("personal", "bot"), modifier = Modifier.fillMaxWidth()) {
+            }, enabled = serverReady && !busy && !submitted && selectedDevice != null, modifier = Modifier.fillMaxWidth()) {
                 Text(if (busy) "正在提交…" else if (submitted) "已提交待确认" else "生成待确认任务")
             }
             if (submitted) TextButton(onClick = onShowApprovals ?: onDismiss, modifier = Modifier.fillMaxWidth()) { Text("查看待确认任务") }
         }
     }
-    if (changingRole && selectedDevice != null) DeviceRoleDialog(selectedDevice, saving = busy, onDismiss = { changingRole = false }) { role, label ->
+    roleTarget?.let { target -> DeviceRoleDialog(target, saving = busy, onDismiss = { roleTarget = null }) { role, label ->
         busy = true
         scope.launch {
-            try { feedback = appState.setDeviceRole(selectedDevice.deviceId, role, label) }
-            finally { busy = false; changingRole = false }
+            try { feedback = appState.setDeviceRole(target.deviceId, role, label) }
+            finally { busy = false; roleTarget = null }
         }
-    }
+    } }
 }
 
 internal fun deviceRoleLabel(role: String): String = when (role) {

@@ -95,7 +95,10 @@ class PluginBridge(
     private suspend fun handleRevocation(error: Exception): Boolean {
         if ((error as? AstrBotClient.ApiException)?.code != "device_revoked" || !config.pluginJwt().startsWith("pcd_")) return false
         withContext(NonCancellable) {
-            config.update(mapOf("plugin_jwt" to "", "shared_token" to "", "relay_token" to "", "relay_base_url" to ""))
+            // Pairing clears the OpenAPI key with the rest of the set, so revocation does too.
+            config.update(mapOf("plugin_jwt" to "", "shared_token" to "", "relay_token" to "", "relay_base_url" to "",
+                "plugin_token_origin" to "", "shared_token_origin" to "", "relay_token_origin" to "",
+                "openapi_key" to "", "openapi_key_origin" to ""))
             server.stop()
             jobs.forEach { it.cancel() }
             jobs.clear()

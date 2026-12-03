@@ -90,7 +90,7 @@ private fun TemplateExecuteDialog(template:TaskTemplate,devices:List<RegisteredP
                 Row{Checkbox(notify,{notify=it;approved=false});Text("仅结果变化时通知已绑定的私聊")}
                 Row{Checkbox(approved,{approved=it});Text("我批准此设备、任务、参数、时段及次数范围")}
             }else Text("提交会生成新的待确认任务，不会立即操作手机。")
-        }},confirmButton={TextButton(enabled=!busy&&target.isNotBlank()&&(!scheduled||(approved&&count in 1..30&&budget in 8..1000&&Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]").matches(time))),onClick={
+        }},confirmButton={TextButton(enabled=!busy&&choices.any{it.deviceId==target}&&(!scheduled||(approved&&count in 1..30&&budget in 8..1000&&Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]").matches(time))),onClick={
             if(scheduled)onSchedule(RoutineScheduleRequest(template.id,parameters,target,time,ZoneId.systemDefault().id,count!!,budget!!,8,expiry,notify=notify))
             else onRun(parameters,target)
         }){Text(if(scheduled)"批准并保存日程" else "生成待确认任务")}},dismissButton={TextButton(onClick=onDismiss){Text("取消")}})

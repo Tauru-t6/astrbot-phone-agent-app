@@ -7,7 +7,15 @@ Phone Control 的 Android 前端。**0.6.0 起，两台手机各司其职**：
 
 项目不预设角色姓名、头像、服务器地址或任何密钥。安装后由用户配置自己的连接，并选择本地显示名称与头像。
 
-配套后端：[astrbot-phone-agent](https://github.com/Tauru-t6/astrbot-phone-agent) 0.12.0（Operit 后端已移除，`control_backend=app` 是唯一产品模式）。聊天在 QQ 等 AstrBot 会话中进行，不由本 App 承载。
+配套后端：[astrbot-phone-agent](https://github.com/Tauru-t6/astrbot-phone-agent) 0.12.1（Operit 后端已移除，`control_backend=app` 是唯一产品模式）。聊天在 QQ 等 AstrBot 会话中进行，不由本 App 承载。
+
+## 0.6.1 变更（配套插件 0.12.1）
+
+- **凭据来源校验补全（审查 R05）**：聊天流与 Relay 续租此前直接使用令牌，现在与其它请求一样先校验来源；地址、令牌和绑定来源从同一份配置快照读取，不会在修改设置时读到混合版本。绑定来源为空的凭据不再发送。从 0.5.x 升级时，启动后会一次性把尚无绑定的令牌绑定到它当前发往的地址，已有绑定不变。
+- **状态输出带采样时间（审查 R01）**：`status`、`quick_status`、`foreground_app` 回传 `reported_at`。插件 0.12.1 的夜间守护只依据这个时间判断样本是否新鲜，**个人机应随插件一起升级**，否则夜间守护不会暂停应用。
+- **个人版 lint 修复**：个人版清单补上前台服务声明，两个版本的 lint 均为 0 错误；APK 中的服务类型和权限不变。
+- **界面任务只列出 Bot 手机**：执行设备下拉框不再显示个人机；没有 Bot 时显示提示并禁用提交。未分配用途的设备可以在同一面板设为 Bot 手机。
+- 设备凭据被撤销时，一并清除对应的来源记录。
 
 ## 0.6.0 变更（配套插件 0.12.0）
 
@@ -23,7 +31,7 @@ Phone Control 的 Android 前端。**0.6.0 起，两台手机各司其职**：
 
 ## 首次连接
 
-1. 在 AstrBot 安装配套插件 0.12.0，`control_backend=app`，设置 `allowed_user_ids` 和随机 `app_shared_token`。
+1. 在 AstrBot 安装配套插件 0.12.1，`control_backend=app`，设置 `allowed_user_ids` 和随机 `app_shared_token`。
 2. **推荐扫码**：插件 WebUI「扫码连接手机」按用途生成 120 秒一次性二维码，手机端扫码换取本机专属凭据。二维码只含一次性配对码，不含管理员 JWT。
 3. 或手动配置：App「我的 / 设置 → 服务器连接」填下表；凭据留空保留当前值，界面不回显密钥。
 
