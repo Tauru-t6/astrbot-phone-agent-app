@@ -29,6 +29,9 @@ data class CommandEnvelope(
     @SerialName("created_at") val createdAtEpochSec: Double,
     val dangerous: Boolean = false,
     val deadline: Int,
+    /** Present and true only when the server dispatched this step from a task
+     *  a user approved. Absent on every other command. */
+    @SerialName("human_approved") val humanApproved: Boolean? = null,
 )
 
 @Serializable
@@ -93,6 +96,22 @@ val DANGEROUS_ACTIONS: Set<String> = setOf(
 
 fun allowedDangerousActions(isBotDevice: Boolean): Set<String> =
     DANGEROUS_ACTIONS.intersect(allowedCommandActions(isBotDevice))
+
+/**
+ * Actions whose confirmation the server may lift because a user already
+ * approved the task that carries them. Nothing else can skip the dialog: a
+ * `dangerous=false` flag on any other dangerous action is ignored.
+ */
+val SERVER_PREAPPROVABLE_ACTIONS: Set<String> = setOf("suspend_app", "unsuspend_app")
+
+/** Whether this envelope needs the in-app confirmation dialog. */
+fun needsDeviceConfirmation(envelope: CommandEnvelope, autoApproved: Set<String>): Boolean {
+    // The flag has to say true explicitly. An absent flag, false, or any
+    // action outside the two policy actions leaves the dialog in place.
+    val preapproved = envelope.humanApproved == true && envelope.action in SERVER_PREAPPROVABLE_ACTIONS
+    return (envelope.dangerous || envelope.action in DANGEROUS_ACTIONS) &&
+        envelope.action !in autoApproved && !preapproved
+}
 
 @Serializable
 data class DeviceRegisterPayload(

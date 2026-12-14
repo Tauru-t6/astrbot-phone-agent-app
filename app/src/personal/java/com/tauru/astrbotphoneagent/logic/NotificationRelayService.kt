@@ -3,7 +3,6 @@ package com.tauru.astrbotphoneagent.logic
 import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import com.tauru.astrbotphoneagent.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,11 +28,11 @@ class NotificationRelayService : NotificationListenerService() {
     private val seen = ArrayDeque<String>()
     private val pending = mutableListOf<JSONObject>()
     private val retryBatches = mutableListOf<Pair<List<JSONObject>, Int>>()
-    private var lastUploadAt = 0L
+    private var retryJob: Job? = null
+    @Volatile
     private var flushJob: Job? = null
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        if (BuildConfig.IS_BOT_DEVICE) return
         val notification = sbn ?: return
         if (!isForwardable(notification)) return
         val entry = toEntry(notification) ?: return
@@ -46,17 +45,21 @@ class NotificationRelayService : NotificationListenerService() {
     }
 
     override fun onListenerConnected() {
-        if (BuildConfig.IS_BOT_DEVICE) return
         DeviceIdentity.deviceId(applicationContext)
         // A02: launch the retry loop when the listener actually connects,
         // not in onCreate (which runs before the system grants access).
-        scope.launch(Dispatchers.IO) { retryLoop() }
+        if (retryJob?.isActive != true) retryJob = scope.launch { retryLoop() }
+    }
+
+    override fun onListenerDisconnected() {
+        retryJob?.cancel()
+        flushJob?.cancel()
+        synchronized(pending) { pending.clear() }
+        synchronized(retryBatches) { retryBatches.clear() }
+        super.onListenerDisconnected()
     }
 
     override fun onDestroy() {
-        // Attempt a final flush before the service dies, but do not block the
-        // main thread; the coroutine scope is cancelled immediately after.
-        flushJob?.cancel()
         scope.cancel()
         super.onDestroy()
     }
@@ -64,6 +67,7 @@ class NotificationRelayService : NotificationListenerService() {
     private fun isForwardable(sbn: StatusBarNotification): Boolean {
         if (sbn.packageName == packageName) return false
         val notification = sbn.notification ?: return false
+        if (notification.visibility == Notification.VISIBILITY_SECRET) return false
         if (notification.flags and Notification.FLAG_ONGOING_EVENT != 0) return false
         if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return false
         return true
@@ -75,6 +79,7 @@ class NotificationRelayService : NotificationListenerService() {
         val big = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty().trim()
         val text = (if (big.isNotEmpty()) big else extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()).trim()
         if (title.isEmpty() && text.isEmpty()) return null
+        if (sensitiveNotification(title, text)) return null
         return JSONObject()
             .put("key", sbn.key ?: (sbn.packageName + "|" + sbn.postTime))
             .put("package", sbn.packageName)
@@ -107,7 +112,6 @@ class NotificationRelayService : NotificationListenerService() {
     }
 
     private suspend fun doFlush() {
-        if (BuildConfig.IS_BOT_DEVICE) return
         val batch = synchronized(pending) {
             if (pending.isEmpty()) return
             val copy = pending.toList()
@@ -115,7 +119,6 @@ class NotificationRelayService : NotificationListenerService() {
             copy
         }
         if (batch.isEmpty()) return
-        lastUploadAt = System.currentTimeMillis()
         try {
             if (!config.notificationForwarding()) return
             client.postNotifications(batch, DeviceIdentity.deviceId(applicationContext))
@@ -132,7 +135,6 @@ class NotificationRelayService : NotificationListenerService() {
     }
 
     private suspend fun retryLoop() {
-        if (BuildConfig.IS_BOT_DEVICE) return
         while (true) {
             delay(RETRY_INTERVAL_MS)
             val batches: MutableList<Pair<List<JSONObject>, Int>> = synchronized(retryBatches) {
@@ -172,6 +174,11 @@ class NotificationRelayService : NotificationListenerService() {
     }
 
     companion object {
+        private val sensitive = Regex("验证码|校验码|动态口令|动态密码|一次性密码|登录码|短信密码|安全码|\\b(?:otp|one[- ]time (?:code|password)|verification code|security code|login code)\\b", RegexOption.IGNORE_CASE)
+
+        internal fun sensitiveNotification(title: String, text: String): Boolean =
+            sensitive.containsMatchIn(title) || sensitive.containsMatchIn(text)
+
         private const val MAX_SEEN = 300
         private const val MAX_BATCH = 40
         private const val MAX_RETRY_BATCHES = 10

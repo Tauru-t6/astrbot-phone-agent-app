@@ -1,4 +1,4 @@
-# Phone Control App API
+# Phone Control App API v3
 
 This document describes the app-facing dashboard routes. The command envelope
 sent to Android remains schema version 1; 0.4.0 adds structured UI observation
@@ -8,6 +8,17 @@ The routes are registered below the plugin prefix
 `/astrbot_plugin_phone_agent`. AstrBot's dashboard authentication protects the
 routes; write routes additionally reject a different `Origin`. They do not
 perform an Android health probe unless explicitly requested by a device route.
+
+## Device connection check
+
+`GET /app/diagnostics?device_id=<id>` returns registration and heartbeat
+information with `direct_verified` set to `null`. Add `&probe_direct=true`
+to request a read-only `/health` check from the plugin to that phone.
+`direct_verified` is true only when the phone reports the requested ID and
+the device binding is still current. Older phones may omit the ID, in which
+case the plugin returns false. This check covers the direct route only.
+The personal app listens on port 8260 and the Bot app on port 8261 when
+configured for direct commands. Relay polling has its own status.
 
 ## Runtime safety checks
 
@@ -208,7 +219,7 @@ every measurement. Consumers must inspect both `source` and the daily dates.
 ```json
 {
   "success": true,
-  "api_version": 2,
+  "api_version": 3,
   "server_time": 1760000000.123,
   "backend": "app",
   "features": {"reminders": true, "audit": true},
@@ -250,15 +261,24 @@ their old QQ delivery and also write the timeline event.
 
 ## Direct transport
 
-`app_direct_urls` is a comma-separated ordered list. Configured URLs are tried
-before URLs announced by app registration, so an old Tailscale-only registration
-cannot displace the preferred LAN URL. Each candidate gets a three-second
-health probe and shares one command timeout budget. A result must match
-`type=result`, schema version, command ID and action. The `output` field may be
-a JSON encoded string; when it contains an object or array it is decoded before
-being returned to tools. A matching `success:false` result is final and is not
-replayed through another endpoint or relay. Only transport failures try the
-next URL or relay, reusing the same command ID.
+`app_direct_urls` lists alternate addresses for the same personal phone.
+The plugin considers these addresses before the registration list and may
+reuse the last reachable URL first. Secondary phones use their own registered
+addresses. A health probe gets up to 1.5 seconds per candidate. Direct and
+Relay attempts share a single command timeout budget.
+
+A result must match `type=result`, schema version, command ID and action.
+An `output` string containing a JSON object or array is decoded for tools.
+A matching rejection is final. After a UI command is posted, a lost response
+leaves its outcome unknown. Other transport failures may try a different
+route with the same command ID.
+
+The phone stores a command identity digest and a recovery marker before
+execution. The local receipt journal retains up to 4,096 entries and 2 MiB.
+Under pressure it protects the last 600 seconds of receipts and refuses new
+work if those entries alone fill the journal. A replay of a successful
+screenshot, screen text or location read returns `result_not_cached`.
+Replaying a successful UI snapshot returns `ui_snapshot_expired`.
 
 ### Attempt windows and transport error codes
 

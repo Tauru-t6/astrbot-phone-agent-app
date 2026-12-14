@@ -31,11 +31,8 @@
 -dontwarn org.openjsse.**
 
 # Components that only the manifest names are unreachable from code, so R8 can
-# strip them while the merged manifest still points at them. Android then fails
-# to instantiate the component at runtime. Verified by inspecting the release
-# dex: without these rules NotificationRelayService is absent and the manifest
-# reference dangles.
+# strip them while the merged manifest still points at them. The notification
+# listener exists only in the Personal source set and its manifest needs it kept.
 -keep class com.tauru.astrbotphoneagent.MainActivity { *; }
 -keep class com.tauru.astrbotphoneagent.PhoneAgentApp { *; }
 -keep class com.tauru.astrbotphoneagent.PhoneConnectionService { *; }
--keep class com.tauru.astrbotphoneagent.logic.NotificationRelayService { *; }

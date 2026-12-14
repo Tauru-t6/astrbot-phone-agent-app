@@ -1,5 +1,6 @@
 package com.tauru.astrbotphoneagent.logic
 
+import com.tauru.astrbotphoneagent.BuildConfig
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.net.NetworkInterface
@@ -20,15 +21,23 @@ class CommandServer(
     private val rateLimiter = PeerRateLimiter()
 
     @Synchronized
-    fun start(port: Int = 8260): Int {
+    fun start(port: Int = commandPort(BuildConfig.IS_BOT_DEVICE)): Int {
         socket?.takeIf { !it.isClosed }?.let { return it.localPort }
-        val listener = try {
-            ServerSocket().apply { reuseAddress = true; bind(java.net.InetSocketAddress("0.0.0.0", port), 8) }
-        } catch (_: Exception) { return -1 }
+        val listener = ServerSocket()
+        try {
+            listener.reuseAddress = true
+            listener.bind(java.net.InetSocketAddress("0.0.0.0", port), 8)
+        } catch (_: Exception) {
+            runCatching { listener.close() }
+            return -1
+        }
         socket = listener
         serverJob = scope.launch(Dispatchers.IO) {
             while (isActive && !listener.isClosed) {
-                val client = try { listener.accept() } catch (_: Exception) { break }
+                val client = try { listener.accept() } catch (_: Exception) {
+                    runCatching { listener.close() }
+                    break
+                }
                 // Any LAN peer can reach this port, so bound concurrency instead
                 // of spawning one coroutine per accepted socket.
                 val accepted = synchronized(this@CommandServer) {
@@ -93,6 +102,7 @@ class CommandServer(
             when {
                 request.method == "GET" && request.path in setOf("/health", "/ping") ->
                     respond(peer, 200, JSONObject().put("success", true).put("service", "phone-buddy")
+                        .put("device_id", DeviceIdentity.deviceId())
                         .put("app_version", config.appVersion).toString())
                 request.method == "POST" && request.path == "/command" -> handleCommand(peer, request.body.toString(Charsets.UTF_8))
                 else -> respond(peer, 404, """{"success":false,"error":"not found"}""")
@@ -124,6 +134,7 @@ class CommandServer(
 
     companion object {
         private const val MAX_CONNECTIONS = 16
+        internal fun commandPort(isBot: Boolean) = if (isBot) 8261 else 8260
 
         fun tokenFingerprint(token: String): String = "sha256:" + MessageDigest.getInstance("SHA-256")
             .digest(token.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }.take(16)

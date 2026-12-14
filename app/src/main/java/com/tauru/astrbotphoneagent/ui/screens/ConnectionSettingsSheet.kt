@@ -118,15 +118,20 @@ internal fun ConnectionSettingsSheet(appState: AppState, settings: ConnectionSet
                 ExpandableHeading("连接诊断", if (diagnostics.pluginConnected) "插件已连接" else "待连接", diagnosticsExpanded, busy == null) { diagnosticsExpanded = !diagnosticsExpanded }
                 if (diagnosticsExpanded) {
                     ConnectionDiagnostics(diagnostics, compact = true)
+                    val directStatus = when {
+                        diagnostics.directVerified == true -> "服务器已回连本机 ${diagnostics.directPort} 端口"
+                        diagnostics.directError != null -> diagnostics.directError
+                        diagnostics.directVerified == false -> "服务器未确认回连本机"
+                        diagnostics.directPort > 0 -> "本机监听 ${diagnostics.directPort}，待自检"
+                        else -> "待启动"
+                    }
+                    Text("直连：$directStatus", style = MaterialTheme.typography.bodySmall)
                     Text("设备注册：${if(diagnostics.registered)"已注册" else "未确认"} · 输入法：${if(diagnostics.inputMethodEnabled)"已启用" else "未启用"}",style=MaterialTheme.typography.bodySmall)
                     Text("Relay：${if(diagnostics.relayReachable)"可达" else if(settings.relayUrl.isBlank())"未配置" else "尚未连通"}",style=MaterialTheme.typography.bodySmall)
                     if(diagnostics.checkedAtEpochMs>0) Text("最近自检：${relativeTime(diagnostics.checkedAtEpochMs)}",style=MaterialTheme.typography.bodySmall)
-                    OutlinedButton(onClick={perform("自检中"){appState.runConnectionCheck()}},enabled=busy==null&&!hasChanges) { Text("重新注册并检查设备") }
-                    Text(when {
-                        settings.relayUrl.isBlank() -> "Relay 未配置"
-                        !settings.relayTokenConfigured -> "Relay 地址已保存，令牌待填写"
-                        else -> "Relay 已配置；下方测试仅验证 AstrBot 插件连接。"
-                    }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (settings.relayUrl.isNotBlank() && !settings.relayTokenConfigured) {
+                        Text("Relay 地址已保存，令牌待填写", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
 
             }
@@ -142,7 +147,7 @@ internal fun ConnectionSettingsSheet(appState: AppState, settings: ConnectionSet
                 } },
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
                 enabled = valid && busy == null,
-            ) { Text(if (busy == "测试中") "正在测试…" else if (hasChanges) "保存并测试插件连接" else "测试插件连接") }
+            ) { Text(if (busy == "测试中") "正在测试…" else if (hasChanges) "保存并测试设备连接" else "测试已保存连接") }
             TextButton(onClick = { perform("保存中") { saveDraft() } }, enabled = valid && hasChanges && busy == null, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 Text(if (busy == "保存中") "正在保存…" else "仅保存配置")
             }

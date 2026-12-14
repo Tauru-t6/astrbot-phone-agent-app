@@ -1,0 +1,1 @@
+-keep class com.tauru.astrbotphoneagent.logic.NotificationRelayService { *; }

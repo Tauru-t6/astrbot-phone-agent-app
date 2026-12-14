@@ -61,6 +61,7 @@ internal fun AutonomySheet(appState: AppState, onDismiss: () -> Unit) {
         return
     }
 
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -87,11 +88,11 @@ internal fun AutonomySheet(appState: AppState, onDismiss: () -> Unit) {
                     !diagnostics.pluginConnected -> "未连接"
                     uiTask?.supported != true -> "待服务器支持"
                     !uiTask.enabled || overview?.taskExecuteEnabled != true -> "未开启"
-                    else -> "可发起"
+                    else -> "可用"
                 },
-                detail = "选择一台手机和一个 App，设置允许输入的文字与步骤上限。执行前需批准；关键步骤和无法确认的结果会停下交给你。",
+                detail = "在聊天里直接说想让 Bot 手机做什么，然后批准这次任务。关键步骤和无法确认的结果会停下交给你。",
             )
-            Button(onClick = { showUiTask = true }, modifier = Modifier.fillMaxWidth()) { Text("发起手机界面任务") }
+            OutlinedButton(onClick = { showUiTask = true }, modifier = Modifier.fillMaxWidth()) { Text("手机用途与执行授权") }
             OutlinedButton(onClick={showLibrary=true},modifier=Modifier.fillMaxWidth()){Text("任务收藏与自主日程")}
 
             HorizontalDivider()
@@ -101,6 +102,7 @@ internal fun AutonomySheet(appState: AppState, onDismiss: () -> Unit) {
                 value = when (deviceStatus?.connection) {
                     ConnectionState.ONLINE_DIRECT -> "设备直连"
                     ConnectionState.ONLINE_RELAY -> "Relay 中转"
+                    ConnectionState.PLUGIN_CONNECTED -> "插件已连接，回连待确认"
                     ConnectionState.OFFLINE -> "离线"
                     ConnectionState.UNKNOWN, null -> "未知（等待首次状态）"
                 },
@@ -500,7 +502,7 @@ private fun taskRefusedLabel(reason: String): String = when (reason) {
     "ui_visual_action_unsupported" -> "截图模式仅支持文字节点点击或返回，请手动完成输入与拖动"
     "device_revoked" -> "设备凭据已撤销，请重新配对"
     "user_active" -> "你当时正在用手机"
-    "stale_observation" -> "观察过期"
+    "stale_observation" -> "手机状态不是最新的，请确认 App 在运行且 Shizuku 已启动"
     "snapshot_stale", "stale_snapshot" -> "页面已变化，需要重新观察"
     "sensitive_action", "sensitive_screen", "needs_user" -> "遇到关键步骤，请由你处理"
     "step_limit", "budget_exhausted" -> "已达到本次步骤上限"

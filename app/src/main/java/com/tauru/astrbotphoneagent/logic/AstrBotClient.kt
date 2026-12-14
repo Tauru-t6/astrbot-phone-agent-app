@@ -164,8 +164,8 @@ class AstrBotClient(private val config: LogicConfig) {
         authorizedCredential(credentials.openApiKey, credentials.openApiKeyOrigin, credentials.serverUrl)
 
     /** POST plugin/device/register with this phone's direct endpoint. */
-    suspend fun registerDevice(deviceId: String, baseUrl: String, tokenFingerprint: String, baseUrls: List<String> = listOf(baseUrl)): Boolean {
-        val credentials = config.credentials()
+    suspend fun registerDevice(deviceId: String, baseUrl: String, tokenFingerprint: String,
+                               baseUrls: List<String>, credentials: LogicConfig.Credentials): Boolean {
         val url = credentials.pluginUrl + "/device/register"
         val token = authorizedPluginToken(credentials)
         if (token.isBlank()) return false
@@ -207,7 +207,11 @@ class AstrBotClient(private val config: LogicConfig) {
         if (it.optInt("api_version") < 2) throw ApiException("请先更新服务器插件")
     }
 
-    suspend fun fetchReminders(): JSONObject = pluginRequest("/app/reminders?device_id=${DeviceIdentity.deviceId()}")
+    suspend fun checkDirectConnection(): Boolean {
+        val id = DeviceIdentity.deviceId()
+        val response = pluginRequest("/app/diagnostics?device_id=$id&probe_direct=true")
+        return response.optString("device_id") == id && response.opt("direct_verified") == true
+    }
 
     suspend fun createReminder(text: String, minutes: Int, requestId: String): JSONObject =
         pluginRequest("/app/reminders", JSONObject().put("text", text)
@@ -236,21 +240,6 @@ class AstrBotClient(private val config: LogicConfig) {
     suspend fun rejectTask(approvalId: String, reason: String = ""): JSONObject =
         pluginRequest("/app/task/reject", JSONObject().put("approval_id", approvalId)
             .put("reason", reason).put("requester_device_id", DeviceIdentity.deviceId()))
-
-    suspend fun proposeUiTask(request: com.tauru.astrbotphoneagent.data.UiTaskRequest): JSONObject =
-        pluginRequest("/app/ui-task/propose", JSONObject()
-            .put("goal", request.goal)
-            .put("package", request.packageName)
-            .put("allowed_texts", org.json.JSONArray(request.allowedTexts))
-            .put("success_texts", org.json.JSONArray(request.successTexts))
-            .put("max_steps", request.maxSteps)
-            .put("completion_mode", request.completionMode)
-            .put("allow_vision",request.allowVision).put("remember_recipe",request.rememberRecipe)
-            .put("entry_point",request.entryPoint)
-            .also { body -> if(request.resultFields.isNotEmpty()) body.put("result_spec",JSONObject()
-                .put("fields",org.json.JSONArray(request.resultFields)).put("max_items",request.resultCount).put("required_items",1)) }
-            .put("requester_device_id", DeviceIdentity.deviceId())
-            .also { if (request.deviceId.isNotBlank()) it.put("device_id", request.deviceId) })
 
     suspend fun cancelServerTask(runId: String): JSONObject =
         pluginRequest("/app/task/cancel", JSONObject().put("run_id", runId).put("requester_device_id", DeviceIdentity.deviceId()))
@@ -298,8 +287,6 @@ class AstrBotClient(private val config: LogicConfig) {
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         val body = executeForBody(request) ?: throw ApiException("服务器返回了空响应")
-        // The heartbeat is best-effort: a non-success response updates connection
-        // state but does not throw, so the local status loop stays uninterrupted.
         return body
     }
 
@@ -424,7 +411,19 @@ class AstrBotClient(private val config: LogicConfig) {
 
                 override fun onResponse(call: Call, response: Response) {
                     response.use {
-                        val body = runCatching { it.body?.string() }.getOrNull()
+                        val body = try {
+                            it.body?.let { body ->
+                                val source = body.source()
+                                if (body.contentLength() > MAX_RESPONSE_BYTES || source.request(MAX_RESPONSE_BYTES + 1)) {
+                                    throw ApiException("服务器响应超过 4 MiB 限制", "response_too_large")
+                                }
+                                body.string()
+                            }
+                        } catch (error: IOException) {
+                            if (continuation.isActive) continuation.resumeWithException(
+                                error as? ApiException ?: ApiException("服务器响应读取失败"))
+                            return
+                        }
                         val parsed = body?.let { value -> runCatching { JSONObject(value) }.getOrNull() }
                         if (!it.isSuccessful) {
                             val message = ApiFailureMessage.forResponse(it.code, parsed?.optString("error_code"),
@@ -447,6 +446,8 @@ class AstrBotClient(private val config: LogicConfig) {
     }
 
     class ApiException(message: String, val code: String = "") : IOException(message)
+
+    companion object { private const val MAX_RESPONSE_BYTES = 4L * 1024 * 1024 }
 
     private fun httpError(code: Int): String = when (code) {
         401, 403 -> "认证失败，请检查插件令牌或 API Key"

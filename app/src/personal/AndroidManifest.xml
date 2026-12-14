@@ -12,6 +12,15 @@
     </queries>
 
     <application>
+        <service
+            android:name="com.tauru.astrbotphoneagent.logic.NotificationRelayService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <!-- Lint reads this flavor overlay before manifest merging. Keep the
              foreground-service contract explicit here, as the Bot overlay does. -->
         <service android:name="com.tauru.astrbotphoneagent.PhoneConnectionService"

@@ -16,11 +16,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Build and validate
         run: >-
-          ./gradlew
+          bash ./gradlew
           :app:assemblePersonalDebug :app:assembleBotDebug
+          :app:assemblePersonalRelease :app:assembleBotRelease
           :app:testPersonalDebugUnitTest :app:testBotDebugUnitTest
           :app:lintPersonalDebug :app:lintBotDebug
           --stacktrace
+      - name: Verify notification listener isolation in the four APKs
+        run: python3 .github/check_apks.py
       - uses: actions/upload-artifact@v4
         with:
           name: android-debug

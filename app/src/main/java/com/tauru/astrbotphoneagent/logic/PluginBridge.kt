@@ -1,6 +1,7 @@
 package com.tauru.astrbotphoneagent.logic
 
 import android.content.Context
+import com.tauru.astrbotphoneagent.BuildConfig
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +23,7 @@ class PluginBridge(
     private val server = CommandServer(config, runner, scope)
     private val jobs = mutableListOf<Job>()
     private val syncMutex = Mutex()
+    private val registrationMutex = Mutex()
     @Volatile private var relayUpdateRequired = false
     private val _serverState = MutableStateFlow<JSONObject?>(null)
     val serverState: StateFlow<JSONObject?> = _serverState.asStateFlow()
@@ -32,6 +34,10 @@ class PluginBridge(
 
     data class BridgeState(
         val serverPort: Int = -1,
+        val directError: String? = null,
+        val directVerified: Boolean? = null,
+        val directUrls: List<String> = emptyList(),
+        val checkedAtEpochMs: Long = 0,
         val registered: Boolean = false,
         val pluginConnected: Boolean = false,
         val lastSyncAtEpochMs: Long = 0,
@@ -42,12 +48,15 @@ class PluginBridge(
         val shizukuDetail: String = "",
         // Usage-access is a separate grant; without it screen time reads 0.
         val usageAccess: Boolean = false,
-    )
+    ) {
+        fun currentProbe(now: Long, port: Int = serverPort, urls: List<String> = directUrls): Boolean? {
+            if (port <= 0 || serverPort != port || directUrls != urls || !registered || !pluginConnected) return null
+            return directVerified.takeIf { now - checkedAtEpochMs in 0L until 300_000L }
+        }
+    }
 
     @Synchronized fun start() {
         if (jobs.any { it.isActive }) return
-        val port = server.start()
-        _bridgeState.update { it.copy(serverPort = port) }
         jobs += scope.launch(Dispatchers.IO) { registerLoop() }
         jobs += scope.launch(Dispatchers.IO) { relayLoop() }
         jobs += scope.launch(Dispatchers.IO) {
@@ -86,10 +95,27 @@ class PluginBridge(
     }
 
     suspend fun checkConnection(): Boolean {
+        _bridgeState.update { it.copy(directVerified = null) }
         registerOnce()
         refreshLocalStatus()
         postStatusHeartbeat()
-        return refreshServerState()
+        val connected = refreshServerState()
+        val current = _bridgeState.value
+        val verified = if (connected && current.registered && current.serverPort > 0) {
+            try {
+                client.checkDirectConnection()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (handleRevocation(error)) return false
+                false
+            }
+        } else null
+        _bridgeState.update {
+            val sameRoute = it.serverPort == current.serverPort && it.directUrls == current.directUrls
+            it.copy(checkedAtEpochMs = System.currentTimeMillis(),
+                directVerified = if (sameRoute && it.registered && it.pluginConnected) verified else null)
+        }
+        return connected
     }
 
     private suspend fun handleRevocation(error: Exception): Boolean {
@@ -99,12 +125,14 @@ class PluginBridge(
             config.update(mapOf("plugin_jwt" to "", "shared_token" to "", "relay_token" to "", "relay_base_url" to "",
                 "plugin_token_origin" to "", "shared_token_origin" to "", "relay_token_origin" to "",
                 "openapi_key" to "", "openapi_key_origin" to ""))
-            server.stop()
-            jobs.forEach { it.cancel() }
-            jobs.clear()
+            synchronized(this@PluginBridge) {
+                server.stop()
+                jobs.forEach { it.cancel() }
+                jobs.clear()
+            }
             _serverState.value = null
             _bridgeState.update { it.copy(pluginConnected=false,registered=false,relayReachable=false,
-                serverPort=-1,lastError="此设备凭据已撤销，已停止接收命令，请重新配对") }
+                    serverPort=-1,directVerified=null,directError=null,lastError="此设备凭据已撤销，已停止接收命令，请重新配对") }
         }
         return true
     }
@@ -112,18 +140,19 @@ class PluginBridge(
     suspend fun refreshServerState(): Boolean = syncMutex.withLock {
         try {
             if (config.pluginUrl().isBlank() || config.pluginJwt().isBlank()) {
-                _bridgeState.update { it.copy(pluginConnected = false, lastError = "请先在设置中配置插件地址和令牌") }
+                _bridgeState.update { it.copy(pluginConnected = false, directVerified = null, lastError = "请先在设置中配置插件地址和令牌") }
                 return@withLock false
             }
             val body = client.fetchAppState()
             _serverState.value = body
-            _bridgeState.update { it.copy(pluginConnected = true, lastSyncAtEpochMs = System.currentTimeMillis(),
+            val now = System.currentTimeMillis()
+            _bridgeState.update { it.copy(pluginConnected = true, lastSyncAtEpochMs = now, directVerified = it.currentProbe(now),
                 lastError = if (relayUpdateRequired) RELAY_UPDATE_REQUIRED else null) }
             true
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) {
             if (handleRevocation(error)) return@withLock false
-            _bridgeState.update { it.copy(pluginConnected = false, lastError = safeError(error)) }
+            _bridgeState.update { it.copy(pluginConnected = false, directVerified = null, lastError = safeError(error)) }
             false
         }
     }
@@ -135,33 +164,50 @@ class PluginBridge(
         }
     }
 
-    private suspend fun registerOnce() {
-            try {
-                val token = config.sharedToken()
-                if (token.isNotBlank() && config.pluginUrl().isNotBlank() && config.pluginJwt().isNotBlank()) {
-                    // A05: allow registration even when direct URLs are empty
-                    // (pure-relay devices). The plugin's heartbeat route accepts
-                    // a device without direct endpoints; transport reachability
-                    // is modeled separately.
-                    val port = _bridgeState.value.serverPort
-                    val urls = if (port > 0) {
-                        CommandServer.directAddresses().map { "http://$it:$port" }
-                    } else emptyList()
-                    val baseUrl = urls.firstOrNull() ?: ""
-                    val registered = client.registerDevice(DeviceIdentity.deviceId(context),
-                        baseUrl, CommandServer.tokenFingerprint(token), urls)
-                    _bridgeState.update { it.copy(registered = registered) }
+    private suspend fun registerOnce() = registrationMutex.withLock {
+        try {
+            val credentials = config.credentials()
+            val token = credentials.sharedToken
+            val relayConfigured = authorizedCredential(credentials.relayToken, credentials.relayTokenOrigin,
+                credentials.relayUrl).isNotBlank()
+            val port = withContext(Dispatchers.IO) {
+                val job = currentCoroutineContext().job
+                synchronized(this@PluginBridge) {
+                    job.ensureActive()
+                    if (token.isBlank()) {
+                        server.stop()
+                        -1
+                    } else server.start()
                 }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) {
-                if (!handleRevocation(error)) _bridgeState.update { it.copy(registered = false,lastError=safeError(error)) }
             }
+            val urls = if (port > 0) CommandServer.directAddresses().map { "http://$it:$port" } else emptyList()
+            val directError = when {
+                token.isBlank() -> "未配置直连令牌"
+                port < 0 -> "命令端口 ${CommandServer.commandPort(BuildConfig.IS_BOT_DEVICE)} 绑定失败"
+                urls.isEmpty() -> "未找到可上报的局域网或 Tailscale 地址"
+                else -> null
+            }
+            _bridgeState.update { it.copy(serverPort = port, directUrls = urls, directError = directError,
+                directVerified = it.currentProbe(System.currentTimeMillis(), port, urls)) }
+            if ((port < 0 && !relayConfigured) || credentials.pluginUrl.isBlank() || credentials.pluginJwt.isBlank()) {
+                _bridgeState.update { it.copy(registered = false, directVerified = null) }
+                return@withLock
+            }
+            val fingerprint = if (token.isBlank()) "" else CommandServer.tokenFingerprint(token)
+            val registered = client.registerDevice(DeviceIdentity.deviceId(context), urls.firstOrNull().orEmpty(),
+                fingerprint, urls, credentials)
+            _bridgeState.update { it.copy(registered = registered, directVerified = if (registered) it.directVerified else null) }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) {
+            if (!handleRevocation(error)) _bridgeState.update { it.copy(registered = false, directVerified = null, lastError = safeError(error)) }
+        }
     }
 
     private suspend fun relayLoop() {
         while (currentCoroutineContext().isActive) {
             try {
-                if (config.relayUrl().isNotBlank() && config.relayTokenValue().isNotBlank()) {
+                val credentials = config.credentials()
+                if (authorizedCredential(credentials.relayToken, credentials.relayTokenOrigin, credentials.relayUrl).isNotBlank()) {
                     val command = client.relayPoll(DeviceIdentity.deviceId(context))
                     relayUpdateRequired = false
                     _bridgeState.update { it.copy(relayReachable = true,
@@ -235,10 +281,14 @@ class PluginBridge(
 
     private suspend fun postStatusHeartbeat() {
         val snapshot = _lastStatus.value ?: return
+        if (!_bridgeState.value.registered) return
         if (config.pluginUrl().isBlank() || config.pluginJwt().isBlank()) return
         try {
-            client.postDeviceStatus(snapshot)
-            _bridgeState.update { it.copy(pluginConnected = true, lastError = null) }
+            if (!client.postDeviceStatus(snapshot).optBoolean("success")) {
+                _bridgeState.update { it.copy(lastError = "服务器未确认设备心跳") }
+                return
+            }
+            _bridgeState.update { it.copy(pluginConnected = true) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {

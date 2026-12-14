@@ -66,14 +66,14 @@ fun HomeScreen(appState: AppState, onQuickAction: (String) -> Unit) {
         if (BuildConfig.IS_BOT_DEVICE) {
             GlassCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("让手机完成一件事", style = MaterialTheme.typography.titleLarge)
-                    Text("给出目标，核对范围，再观察逐步操作与核验的结果。", style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("在聊天里安排任务", style = MaterialTheme.typography.titleLarge)
+                    Text("直接跟 Bot 说想让这台手机做什么，然后在聊天里批准。这里可以查看进度，或处理需要你接手的步骤。",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val pending = autonomy.taskApprovals.count { it.status == "pending" && it.expiresAt > System.currentTimeMillis() / 1000.0 }
                     val running = autonomy.taskRuns.count { it.status in setOf("pending", "running", "executing", "verifying") }
                     if (pending > 0 || running > 0) Text("$pending 项待确认 · $running 项进行中", style = MaterialTheme.typography.labelLarge)
-                    Button(onClick = { panel = "ui-task" }, modifier = Modifier.fillMaxWidth()) { Text("发起手机任务") }
-                    OutlinedButton(onClick = { panel = "autonomy" }, modifier = Modifier.fillMaxWidth()) { Text("审批与执行进度") }
+                    Button(onClick = { panel = "autonomy" }, modifier = Modifier.fillMaxWidth()) { Text("审批与执行进度") }
+                    OutlinedButton(onClick = { panel = "ui-task" }, modifier = Modifier.fillMaxWidth()) { Text("手机用途与执行授权") }
                 }
             }
         }
@@ -113,7 +113,7 @@ fun HomeScreen(appState: AppState, onQuickAction: (String) -> Unit) {
         "connection" -> settings?.let { ConnectionSettingsSheet(appState, it) { panel = null } }
         "permissions" -> PermissionSettingsSheet(appState) { panel = null }
         "health" -> if (!BuildConfig.IS_BOT_DEVICE) HealthConnectSheet(appState) { panel = null }
-        "ui-task" -> UiTaskSheet(appState, onShowApprovals = { panel = "autonomy" }) { panel = null }
+        "ui-task" -> UiTaskSheet(appState) { panel = null }
         "autonomy" -> AutonomySheet(appState) { panel = null }
         "tasks", "reminders" -> LifeActivitySheet(appState, panel!!) { panel = null }
     }

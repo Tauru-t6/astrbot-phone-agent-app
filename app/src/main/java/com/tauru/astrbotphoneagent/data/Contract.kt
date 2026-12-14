@@ -17,7 +17,7 @@ import kotlinx.coroutines.flow.flowOf
 
 // ---------- value types ----------
 
-enum class ConnectionState { ONLINE_DIRECT, ONLINE_RELAY, OFFLINE, UNKNOWN }
+enum class ConnectionState { ONLINE_DIRECT, ONLINE_RELAY, PLUGIN_CONNECTED, OFFLINE, UNKNOWN }
 
 enum class TaskStatus { PENDING, RUNNING, WAITING_CONFIRMATION, SUCCESS, FAILED, CANCELLED }
 
@@ -127,6 +127,9 @@ data class AppDiagnostics(
     val inputMethodEnabled: Boolean = false,
     val deviceId: String = "",
     val checkedAtEpochMs: Long = 0,
+    val directPort: Int = -1,
+    val directVerified: Boolean? = null,
+    val directError: String? = null,
 )
 
 data class ActionFeedback(val success: Boolean, val message: String)
@@ -275,21 +278,6 @@ data class UiTaskCapability(
     val packages: List<UiTaskApp> = emptyList(),
 )
 
-data class UiTaskRequest(
-    val goal: String,
-    val packageName: String,
-    val allowedTexts: List<String>,
-    val successTexts: List<String>,
-    val maxSteps: Int,
-    val deviceId: String = "",
-    val completionMode: String = "visible_text",
-    val allowVision: Boolean = false,
-    val resultFields: List<String> = emptyList(),
-    val resultCount: Int = 3,
-    val rememberRecipe: Boolean = false,
-    val entryPoint: String = "app_home",
-)
-
 data class RegisteredPhone(
     val deviceId: String,
     val label: String,
@@ -371,7 +359,6 @@ interface AppState {
     suspend fun refreshStatus()                               // pull-to-refresh hook
     suspend fun createReminder(text: String, minutes: Int): ActionFeedback = ActionFeedback(false, "暂不可用")
     suspend fun approveTask(approvalId: String): ActionFeedback = ActionFeedback(false, "暂不可用")
-    suspend fun proposeUiTask(request: UiTaskRequest): ActionFeedback = ActionFeedback(false, "服务器尚未支持界面任务")
     suspend fun cancelServerTask(runId: String): ActionFeedback = ActionFeedback(false, "服务器暂不支持取消此任务")
     suspend fun setDeviceRole(deviceId: String, role: String, label: String): ActionFeedback = ActionFeedback(false, "服务器尚未支持设备分工")
     suspend fun rejectTask(approvalId: String, reason: String = ""): ActionFeedback = ActionFeedback(false, "暂不可用")

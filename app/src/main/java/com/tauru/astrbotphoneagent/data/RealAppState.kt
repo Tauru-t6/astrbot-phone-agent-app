@@ -89,6 +89,7 @@ class RealAppState(context: Context) : AppState {
                 notificationForwarding = !BuildConfig.IS_BOT_DEVICE && runCatching { config.notificationForwarding() }.getOrDefault(false),
             )
             loadHistory()
+            if (!runner.prepareReceipts()) _diagnostics.update { it.copy(error = "命令记录不可用，请检查手机存储") }
             ready.complete(Unit)
             launch { for (ignored in persistRequests) persistHistory() }
             launch { collectRemoteState() }
@@ -157,19 +158,20 @@ class RealAppState(context: Context) : AppState {
                 shizukuDetail = connection.shizukuDetail,
                 usageAccess = connection.usageAccess,
                 registered = connection.registered,
+                directPort = connection.serverPort,
+                directVerified = connection.directVerified,
+                directError = connection.directError,
                 relayReachable = connection.relayReachable,
                 inputMethodEnabled = (appContext.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
                     .enabledInputMethodList.any { it.packageName == appContext.packageName },
                 deviceId = DeviceIdentity.deviceId(appContext),
-                checkedAtEpochMs = System.currentTimeMillis(),
+                checkedAtEpochMs = connection.checkedAtEpochMs,
             )
             _deviceStatus.value = DeviceStatus(
-                // Reaching /app/state is a working server route, so the UI can
-                // say "direct online"; it is not proof the server can reach the
-                // phone back, which command results still verify per call.
                 connection = when {
+                    connection.pluginConnected && connection.registered && connection.directVerified == true -> ConnectionState.ONLINE_DIRECT
                     connection.relayReachable -> ConnectionState.ONLINE_RELAY
-                    connection.pluginConnected -> ConnectionState.ONLINE_DIRECT
+                    connection.pluginConnected -> ConnectionState.PLUGIN_CONNECTED
                     connection.lastError != null -> ConnectionState.OFFLINE
                     else -> ConnectionState.UNKNOWN
                 },
@@ -190,14 +192,17 @@ class RealAppState(context: Context) : AppState {
                 !BuildConfig.IS_BOT_DEVICE || it.optString("type") == "task_result"
             }
             val incoming = remote.filter { it.optString("id").isNotBlank() }.map { it.toTimelineItem() }
-            _timeline.update { existing -> (incoming + existing).distinctBy { it.id }.sortedByDescending { it.timestampEpochMs }.take(200) }
+            val before = _timeline.getAndUpdate { existing ->
+                (incoming + existing).distinctBy { it.id }.sortedByDescending { it.timestampEpochMs }.take(200)
+            }
+            if (before != _timeline.value) requestPersist()
             state.optJSONArray("recent_commands").objects().forEach { item ->
                 val id = item.optString("command_id")
-                if (id.isNotBlank() && _tasks.value.none { it.id == id }) {
+                if (id.isNotBlank()) {
                     val time = item.secondsAsMs("finished_at")
                     upsertTask(AgentTask(id, commandTitle(item.optString("action")),
                         if (item.optBoolean("success")) TaskStatus.SUCCESS else TaskStatus.FAILED,
-                        time, time, null, item.textOrNull("error")))
+                        time, time, null, item.textOrNull("error")), onlyIfMissing = true)
                 }
             }
             // G1/G2: parse night_guard + sleep_mode + features into AutonomyOverview.
@@ -296,7 +301,14 @@ class RealAppState(context: Context) : AppState {
                     appContext, pendingApproval,
                     secondsLeft = (pendingApproval.expiresAt - System.currentTimeMillis() / 1000.0)
                         .toInt().coerceAtLeast(0),
-                    onApprove = { scope.launch { approveTask(pendingApproval.approvalId) } },
+                    // The card closes as soon as it is tapped, so the outcome
+                    // of the decision has to reach the user some other way.
+                    onApprove = { scope.launch {
+                        val feedback = approveTask(pendingApproval.approvalId)
+                        Notifier.post(appContext,
+                            if (feedback.success) "已允许" else "已允许，但没有成功",
+                            feedback.message, "approval-result-${pendingApproval.approvalId}")
+                    } },
                     onReject = { scope.launch { rejectTask(pendingApproval.approvalId, "悬浮窗拒绝") } },
                 ) }
                 // The floating card is best effort; a notification always works.
@@ -419,7 +431,6 @@ class RealAppState(context: Context) : AppState {
                     persistHistory()
                 }
             }
-            requestPersist()
         }
     }
 
@@ -612,7 +623,10 @@ class RealAppState(context: Context) : AppState {
             when {
                 command.action in setOf("ui_snapshot","ui_visual_snapshot") -> "已读取任务界面"
                 command.action in setOf("ui_action","ui_visual_action") -> "已执行${uiActionLabel(command.args["kind"].orEmpty())}，等待任务核验"
-                screenshot != null -> "截图 ${screenshot.width}×${screenshot.height}"
+                command.action == "screenshot" -> screenshot?.let { "截图 ${it.width}×${it.height}" } ?: "已截屏"
+                command.action == "screen_text" -> "已读取屏幕文字"
+                command.action == "location" -> "已获取位置"
+                command.action == "input_text" -> "已输入文字"
                 else -> result.output?.take(2000) ?: "已完成"
             }
         } else null
@@ -696,12 +710,19 @@ class RealAppState(context: Context) : AppState {
     override suspend fun runConnectionCheck(): ActionFeedback {
         ready.await()
         return try {
-            val connected=withTimeout(45_000){bridge.checkConnection()}
-            val current=bridge.bridgeState.value
-            ActionFeedback(connected&&current.registered,if(!connected)current.lastError?:"服务器未连接"
-                else if(!current.registered)"服务器可达，但设备注册尚未成功"
-                else if(!executor.shizukuReady())"服务器与设备注册正常，Shizuku 尚未就绪"
-                else "服务器、设备注册和 Shizuku 检查通过")
+            val connected = withTimeoutOrNull(45_000) { bridge.checkConnection() }
+                ?: return ActionFeedback(false, "设备自检超时，请检查网络和命令端口")
+            val current = bridge.bridgeState.value
+            when {
+                !connected -> ActionFeedback(false, current.lastError ?: "服务器未连接")
+                !current.registered -> ActionFeedback(false, current.directError ?: "服务器可达，但设备注册尚未成功")
+                current.directVerified != true && !current.relayReachable -> ActionFeedback(false,
+                    current.directError ?: "设备已注册，服务器未确认直连回到本机，请检查路由和插件版本")
+                else -> {
+                    val route = if (current.directVerified == true) "服务器已直连本机 ${current.serverPort} 端口" else "Relay 轮询正常，直连未确认"
+                    ActionFeedback(true, if (executor.shizukuReady()) "$route，Shizuku 已就绪" else "$route，Shizuku 尚未就绪")
+                }
+            }
         }catch(cancelled:CancellationException){throw cancelled}
         catch(error:Exception){ActionFeedback(false,safeError(error))}
     }
@@ -761,30 +782,6 @@ class RealAppState(context: Context) : AppState {
         client.updateTaskLibrary(JSONObject().put("action",if(delete)"schedule_delete" else "schedule_enable")
             .put("schedule_id",scheduleId).put("enabled",false))}
 
-    override suspend fun proposeUiTask(request: UiTaskRequest): ActionFeedback {
-        ready.await()
-        val current = _autonomyOverview.value
-        if (!current.uiTask.supported) return ActionFeedback(false, "请先升级服务器插件以启用界面任务")
-        if (!current.uiTask.enabled || !current.taskExecuteEnabled) return ActionFeedback(false, "服务器尚未开启界面任务执行")
-        if (request.goal.isBlank() || request.goal.length > 500) return ActionFeedback(false, "请填写 1–500 字的任务目标")
-        if (!Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+").matches(request.packageName))
-            return ActionFeedback(false, "请填写有效的目标 App 包名")
-        if (request.allowedTexts.size > 5 || request.successTexts.isEmpty() || request.successTexts.size > 5 ||
-            (request.allowedTexts + request.successTexts).any { it.isBlank() || it.length > 200 || it.any(Char::isISOControl) })
-            return ActionFeedback(false, "每项文字须为 1–200 字，最多各 5 项；请至少填写一项完成页面文字")
-        if (request.maxSteps !in 1..current.uiTask.maxSteps) return ActionFeedback(false, "步骤上限超出服务器允许范围")
-        if (request.deviceId.isBlank()) return ActionFeedback(false, "请选择执行设备")
-        val selected = current.devices.firstOrNull { it.deviceId == request.deviceId }
-            ?: return ActionFeedback(false, "该设备已不在注册列表，请刷新")
-        if (selected.role != "bot") return ActionFeedback(false, "UI 自动化任务仅允许在 Bot 专用机上执行")
-        return try {
-            client.proposeUiTask(request)
-            bridge.refreshServerState()
-            ActionFeedback(true, "任务已提交，请在待你决定中核对执行设备、任务范围并允许这一次")
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (error: Exception) { ActionFeedback(false, safeError(error)) }
-    }
-
     override suspend fun cancelServerTask(runId: String): ActionFeedback {
         ready.await()
         if (runId.isBlank() || _autonomyOverview.value.taskRuns.none { it.runId == runId })
@@ -824,6 +821,22 @@ class RealAppState(context: Context) : AppState {
         catch (error: Exception) { ActionFeedback(false, safeError(error)) }
     }
 
+    /**
+     * Why a run did not finish, phrased as something the user can act on. The
+     * raw code is kept for anything not listed here so it is never hidden.
+     */
+    internal fun taskFailureText(code: String): String = when (code) {
+        "" -> "原因未知，请在任务记录中查看"
+        "stale_observation" -> "手机状态不是最新的。请确认 Phone Control 在前台或后台运行，且 Shizuku 已启动，然后重新发起"
+        "device_busy" -> "手机正在执行另一个任务，等它结束再试"
+        "action_not_enabled", "personal_action_not_allowed" -> "这个操作不允许在当前手机上执行"
+        "user_active" -> "你当时正在使用手机，任务没有打断你"
+        "model_unavailable", "ui_model_timeout" -> "负责判断界面的模型没有及时响应，请稍后重试"
+        "grant_expired" -> "批准已过期，请重新发起"
+        "command_failed" -> "手机没有完成这个操作，请确认 Shizuku 已启动并已授权"
+        else -> code
+    }
+
     private suspend fun decideTask(approvalId: String, approved: Boolean): ActionFeedback {
         ready.await()
         if (approvalId.isBlank()) return ActionFeedback(false, "找不到这条待批任务")
@@ -836,9 +849,11 @@ class RealAppState(context: Context) : AppState {
                 val verified = run?.optJSONObject("summary")?.optInt("verified", 0) ?: 0
                 val refused = run?.optJSONObject("summary")?.optString("refused", "").orEmpty()
                 val status = run?.optString("status", "").orEmpty().ifBlank { result.optString("status", "") }
+                val lastError = run?.optString("last_error", "").orEmpty()
                 when {
-                    refused.isNotBlank() -> ActionFeedback(false, "已批准，但执行被拒绝：$refused")
-                    status in setOf("failed", "cancelled") -> ActionFeedback(false, "任务${if (status == "failed") "失败" else "已取消"}，请查看执行记录")
+                    refused.isNotBlank() -> ActionFeedback(false, "已批准，但执行被拒绝：${taskFailureText(refused)}")
+                    status == "failed" -> ActionFeedback(false, "已批准，但任务没有执行成功：${taskFailureText(lastError)}")
+                    status == "cancelled" -> ActionFeedback(false, "已批准，但任务被取消：${taskFailureText(lastError)}")
                     status == "waiting_approval" || status == "needs_user" -> ActionFeedback(false, "任务需要你处理，请查看暂停原因")
                     status == "done" -> ActionFeedback(true, "任务完成，核验通过 $verified 步")
                     else -> ActionFeedback(true, "已批准，任务已启动；执行结果会在任务记录中更新")
@@ -916,11 +931,7 @@ class RealAppState(context: Context) : AppState {
         catch (_: Exception) { ActionFeedback(false, "设置保存失败，请检查存储空间") }
     }
 
-    override suspend fun testConnection(): ActionFeedback {
-        ready.await()
-        return if (bridge.refreshServerState()) ActionFeedback(true, "插件连接正常，状态同步成功")
-        else ActionFeedback(false, bridge.bridgeState.value.lastError ?: "插件连接失败")
-    }
+    override suspend fun testConnection(): ActionFeedback = runConnectionCheck()
 
     private fun validUrl(value: String): Boolean {
         if (value.isBlank()) return true
@@ -928,7 +939,9 @@ class RealAppState(context: Context) : AppState {
         return url.username.isEmpty() && url.password.isEmpty() && url.query == null && url.fragment == null
     }
 
-    private fun upsertTask(task: AgentTask) {
+    @Synchronized private fun upsertTask(task: AgentTask, onlyIfMissing: Boolean = false) {
+        val current = _tasks.value.firstOrNull { it.id == task.id }
+        if (current != null && (onlyIfMissing || current.finishedAtEpochMs != null)) return
         _tasks.update { (listOf(task) + it.filterNot { old -> old.id == task.id }).sortedByDescending { t -> t.createdAtEpochMs }.take(100) }
         requestPersist()
     }
@@ -960,7 +973,8 @@ class RealAppState(context: Context) : AppState {
             try {
                 val value = JSONObject().put("version", 1)
                     .put("chat", JSONArray(_chat.value.map { JSONObject().put("id", it.id).put("from_user", it.fromUser)
-                        .put("text", it.text).put("timestamp", it.timestampEpochMs).put("streaming", it.streaming) }))
+                        .put("text", it.text).put("timestamp", it.timestampEpochMs).put("streaming", it.streaming)
+                        .put("status", it.status.name).put("error", it.error).put("request_id", it.requestId) }))
                     .put("tasks", JSONArray(_tasks.value.map { JSONObject().put("id", it.id).put("title", it.title)
                         .put("status", it.status.name).put("created", it.createdAtEpochMs).put("finished", it.finishedAtEpochMs)
                         .put("summary", it.resultSummary).put("error", it.error).put("action_id", actionIds[it.id]) }))
@@ -979,9 +993,15 @@ class RealAppState(context: Context) : AppState {
     private fun loadHistory() {
         val value = runCatching { JSONObject(history.readFully().toString(Charsets.UTF_8)) }.getOrNull() ?: return
         _chat.value = value.optJSONArray("chat").objects().mapNotNull { item -> runCatching {
+            val saved = ChatMessageStatus.entries.find { it.name == item.optString("status") }
+            val interrupted = item.optBoolean("streaming") || saved in setOf(
+                ChatMessageStatus.QUEUED, ChatMessageStatus.SENDING, ChatMessageStatus.STREAMING)
             ChatMessage(item.getString("id"), item.optBoolean("from_user"),
-                item.optString("text").let { if (item.optBoolean("streaming")) it.ifBlank { "（上次回复已中断）" } else it },
-                item.optLong("timestamp"), false)
+                item.optString("text").let { if (interrupted) it.ifBlank { "（上次回复已中断）" } else it },
+                item.optLong("timestamp"), false,
+                status = if (interrupted) ChatMessageStatus.FAILED else saved ?: ChatMessageStatus.SUCCEEDED,
+                error = if (interrupted) "上次回复已中断" else item.textOrNull("error"),
+                requestId = item.textOrNull("request_id"))
         }.getOrNull() }.takeLast(300)
         _tasks.value = value.optJSONArray("tasks").objects().mapNotNull { item -> runCatching {
             val id = item.getString("id")

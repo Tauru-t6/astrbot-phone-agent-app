@@ -13,8 +13,8 @@ android {
         applicationId = "com.tauru.astrbotphoneagent"
         minSdk = 26
         targetSdk = 34
-        versionCode = 35
-        versionName = "0.6.1"
+        versionCode = 36
+        versionName = "0.6.2"
     }
 
     flavorDimensions += "deviceRole"
@@ -23,6 +23,7 @@ android {
             dimension = "deviceRole"
             applicationId = "com.tauru.astrbotphoneagent"
             buildConfigField("boolean", "IS_BOT_DEVICE", "false")
+            proguardFile("src/personal/proguard-rules.pro")
         }
         create("bot") {
             dimension = "deviceRole"
